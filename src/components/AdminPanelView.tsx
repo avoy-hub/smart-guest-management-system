@@ -1,0 +1,1677 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  KeyRound,
+  Lock,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  Accommodation,
+  AccommodationGender,
+  DatabaseState,
+  DbActionResult,
+  EventSchedule,
+  EventType,
+  GuestRole,
+  GuestTeam,
+  Meal,
+  MealType,
+  University,
+} from '../db/types';
+
+type AdminTableTab = 'universities' | 'guests' | 'accommodation' | 'meals' | 'events';
+
+interface AdminPanelViewProps {
+  db: DatabaseState;
+  isUnlocked: boolean;
+  onUnlock: () => void;
+  onLock: () => void;
+  onResetToDemo: () => Promise<DbActionResult>;
+  onClearAllData: () => Promise<DbActionResult>;
+  createUniversity: (p: Omit<University, 'uni_id'>) => Promise<DbActionResult<University>>;
+  updateUniversity: (p: University) => Promise<DbActionResult<University>>;
+  deleteUniversity: (id: number, cascade?: boolean) => Promise<DbActionResult>;
+  createGuestTeam: (p: Omit<GuestTeam, 'guest_id'>) => Promise<DbActionResult<GuestTeam>>;
+  updateGuestTeam: (p: GuestTeam) => Promise<DbActionResult<GuestTeam>>;
+  deleteGuestTeam: (id: number) => Promise<DbActionResult>;
+  createAccommodation: (p: Omit<Accommodation, 'acc_id'>) => Promise<DbActionResult<Accommodation>>;
+  updateAccommodation: (p: Accommodation) => Promise<DbActionResult<Accommodation>>;
+  deleteAccommodation: (id: number) => Promise<DbActionResult>;
+  createMeal: (p: Omit<Meal, 'meal_id'>) => Promise<DbActionResult<Meal>>;
+  updateMeal: (p: Meal) => Promise<DbActionResult<Meal>>;
+  deleteMeal: (id: number) => Promise<DbActionResult>;
+  createEvent: (p: Omit<EventSchedule, 'event_id'>) => Promise<DbActionResult<EventSchedule>>;
+  updateEvent: (p: EventSchedule) => Promise<DbActionResult<EventSchedule>>;
+  deleteEvent: (id: number) => Promise<DbActionResult>;
+}
+
+const ADMIN_PIN = 'bolbona';
+
+export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
+  db,
+  isUnlocked,
+  onUnlock,
+  onLock,
+  onResetToDemo,
+  onClearAllData,
+  createUniversity,
+  updateUniversity,
+  deleteUniversity,
+  createGuestTeam,
+  updateGuestTeam,
+  deleteGuestTeam,
+  createAccommodation,
+  updateAccommodation,
+  deleteAccommodation,
+  createMeal,
+  updateMeal,
+  deleteMeal,
+  createEvent,
+  updateEvent,
+  deleteEvent,
+}) => {
+  const [pinInput, setPinInput] = useState('');
+  const [pinError, setPinError] = useState('');
+  const [activeTable, setActiveTable] = useState<AdminTableTab>('universities');
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [showClearAllModal, setShowClearAllModal] = useState(false);
+  const [isClearingAll, setIsClearingAll] = useState(false);
+  const [pendingUniDelete, setPendingUniDelete] = useState<{
+    uni: University;
+    teamCount: number;
+    accCount: number;
+  } | null>(null);
+  const [deletingKey, setDeletingKey] = useState<string | null>(null);
+
+  // --- Form States ---
+  const [showForm, setShowForm] = useState(false);
+
+  // University Form
+  const [editingUniId, setEditingUniId] = useState<number | null>(null);
+  const [uniName, setUniName] = useState('');
+  const [shortCode, setShortCode] = useState('');
+
+  // GuestTeam Form
+  const [editingGuestId, setEditingGuestId] = useState<number | null>(null);
+  const [guestUniId, setGuestUniId] = useState<number>(db.universities[0]?.uni_id ?? 1);
+  const [teamName, setTeamName] = useState('');
+  const [coachName, setCoachName] = useState('');
+  const [contactNo, setContactNo] = useState('');
+
+  // Accommodation Form
+  const [editingAccId, setEditingAccId] = useState<number | null>(null);
+  const [accUniId, setAccUniId] = useState<number>(db.universities[0]?.uni_id ?? 1);
+  const [accGuestId, setAccGuestId] = useState<number | ''>('');
+  const [accRole, setAccRole] = useState<GuestRole>('Student');
+  const [accGender, setAccGender] = useState<AccommodationGender>('Male');
+  const [restBuilding, setRestBuilding] = useState('');
+  const [restRoom, setRestRoom] = useState('');
+  const [nightBuilding, setNightBuilding] = useState('');
+  const [nightFloor, setNightFloor] = useState('');
+  const [nightRoom, setNightRoom] = useState('');
+  const [gateDirection, setGateDirection] = useState('');
+  const [volunteerName, setVolunteerName] = useState('');
+  const [volunteerPhone, setVolunteerPhone] = useState('');
+
+  // Meal Form
+  const [editingMealId, setEditingMealId] = useState<number | null>(null);
+  const [mealType, setMealType] = useState<MealType>('Breakfast');
+  const [mealTime, setMealTime] = useState('');
+  const [mealBuilding, setMealBuilding] = useState('');
+  const [mealVenue, setMealVenue] = useState('');
+
+  // Event Form
+  const [editingEventId, setEditingEventId] = useState<number | null>(null);
+  const [eventTitle, setEventTitle] = useState('');
+  const [eventType, setEventType] = useState<EventType>('Reporting');
+  const [eventTime, setEventTime] = useState('');
+  const [eventBuilding, setEventBuilding] = useState('');
+  const [eventRoom, setEventRoom] = useState('');
+
+  const effectiveGuestUniId = db.universities.some((u) => u.uni_id === guestUniId)
+    ? guestUniId
+    : (db.universities[0]?.uni_id ?? guestUniId);
+
+  const effectiveAccUniId = db.universities.some((u) => u.uni_id === accUniId)
+    ? accUniId
+    : (db.universities[0]?.uni_id ?? accUniId);
+
+  const availableTeamsForAcc = useMemo(() => {
+    return db.guestsTeams.filter((g) => g.uni_id === effectiveAccUniId);
+  }, [db.guestsTeams, effectiveAccUniId]);
+
+  const closeForm = () => {
+    setShowForm(false);
+    setEditingUniId(null);
+    setEditingGuestId(null);
+    setEditingAccId(null);
+    setEditingMealId(null);
+    setEditingEventId(null);
+  };
+
+  const handlePinSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (pinInput.trim() === ADMIN_PIN) {
+      setPinError('');
+      setPinInput('');
+      onUnlock();
+    } else {
+      setPinError('Incorrect PIN or password. Please try again.');
+    }
+  };
+
+  const handleActionResult = async (
+    resPromise: Promise<DbActionResult<unknown>> | DbActionResult<unknown>,
+    successMsg: string
+  ) => {
+    const res = await resPromise;
+    if (res.ok) {
+      setFeedback({ type: 'ok', text: successMsg });
+      closeForm();
+    } else {
+      setFeedback({ type: 'err', text: res.error ?? 'Database constraint error.' });
+    }
+  };
+
+  const handleRowDelete = async (
+    rowKey: string,
+    action: () => Promise<DbActionResult>,
+    successMsg: string
+  ) => {
+    if (deletingKey) return;
+    setDeletingKey(rowKey);
+    try {
+      await handleActionResult(action(), successMsg);
+    } finally {
+      setDeletingKey(null);
+    }
+  };
+
+  const handleOpenUniversityDelete = (uni: University) => {
+    const linkedTeams = db.guestsTeams.filter((g) => g.uni_id === uni.uni_id);
+    const linkedTeamIds = new Set(linkedTeams.map((g) => g.guest_id));
+    const linkedAcc = db.accommodations.filter(
+      (a) => a.uni_id === uni.uni_id || (a.guest_id !== null && linkedTeamIds.has(a.guest_id))
+    );
+    setPendingUniDelete({
+      uni,
+      teamCount: linkedTeams.length,
+      accCount: linkedAcc.length,
+    });
+  };
+
+  const handleConfirmUniversityDelete = async () => {
+    if (!pendingUniDelete || deletingKey) return;
+    const { uni, teamCount, accCount } = pendingUniDelete;
+    setDeletingKey(`uni-${uni.uni_id}`);
+    try {
+      const sqlNote =
+        teamCount > 0 || accCount > 0
+          ? `DELETE FROM Universities WHERE uni_id=${uni.uni_id} CASCADE (${teamCount} team(s), ${accCount} accommodation(s) removed);`
+          : `DELETE FROM Universities WHERE uni_id=${uni.uni_id};`;
+      await handleActionResult(deleteUniversity(uni.uni_id, true), sqlNote);
+      setPendingUniDelete(null);
+    } finally {
+      setDeletingKey(null);
+    }
+  };
+
+  const handleConfirmClearAll = async () => {
+    if (isClearingAll) return;
+    setIsClearingAll(true);
+    try {
+      const res = await onClearAllData();
+      setShowClearAllModal(false);
+      if (res.ok) {
+        closeForm();
+        setFeedback({
+          type: 'ok',
+          text: 'All event data cleared across Universities, Guests_Teams, Accommodation, Meals, and Events_Schedule.',
+        });
+      } else {
+        setFeedback({
+          type: 'err',
+          text: res.error ?? 'Failed to clear event data from Firebase.',
+        });
+      }
+    } finally {
+      setIsClearingAll(false);
+    }
+  };
+
+  // --- PIN Gate Screen ---
+  if (!isUnlocked) {
+    return (
+      <div className="mx-auto max-w-md py-8 sm:py-12">
+        <div className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8">
+          <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-slate-900 text-white">
+            <Lock className="h-5 w-5" aria-hidden="true" />
+          </div>
+          <h1 className="font-display mt-4 text-xl font-bold text-slate-900">
+            Organizer Admin Panel
+          </h1>
+          <p className="mt-1.5 text-sm text-slate-600">
+            Enter the organizer PIN or password to manage Universities, Teams, Gender-Segregated
+            Accommodations, Meals, and Event Schedules.
+          </p>
+
+          <form onSubmit={handlePinSubmit} className="mt-6 space-y-4">
+            <div>
+              <label htmlFor="admin-pin" className="block text-xs font-medium text-slate-700">
+                Organizer PIN / Password
+              </label>
+              <input
+                id="admin-pin"
+                type="password"
+                maxLength={32}
+                value={pinInput}
+                onChange={(e) => {
+                  setPinInput(e.target.value);
+                  if (pinError) setPinError('');
+                }}
+                placeholder="Enter PIN or password"
+                className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-base tracking-widest text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20"
+              />
+            </div>
+
+            {pinError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs text-rose-800"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
+                <span>{pinError}</span>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800"
+            >
+              <KeyRound className="h-4 w-4" aria-hidden="true" />
+              <span>Unlock Database Console</span>
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  // --- Open Create / Edit Helpers ---
+  const openCreateForm = () => {
+    setFeedback(null);
+    if (activeTable === 'universities') {
+      setEditingUniId(null);
+      setUniName('');
+      setShortCode('');
+    } else if (activeTable === 'guests') {
+      setEditingGuestId(null);
+      setGuestUniId(db.universities[0]?.uni_id ?? 1);
+      setTeamName('');
+      setCoachName('');
+      setContactNo('');
+    } else if (activeTable === 'accommodation') {
+      setEditingAccId(null);
+      setAccUniId(db.universities[0]?.uni_id ?? 1);
+      setAccGuestId('');
+      setAccRole('Student');
+      setAccGender('Male');
+      setRestBuilding('Academic Annex (North Male Wing)');
+      setRestRoom('');
+      setNightBuilding('Shaheed Abdur Rab Hall (Male)');
+      setNightFloor('');
+      setNightRoom('');
+      setGateDirection('');
+      setVolunteerName('');
+      setVolunteerPhone('');
+    } else if (activeTable === 'meals') {
+      setEditingMealId(null);
+      setMealType('Breakfast');
+      setMealTime('');
+      setMealBuilding('');
+      setMealVenue('');
+    } else if (activeTable === 'events') {
+      setEditingEventId(null);
+      setEventTitle('');
+      setEventType('Reporting');
+      setEventTime('');
+      setEventBuilding('');
+      setEventRoom('');
+    }
+    setShowForm(true);
+  };
+
+  const startEditUni = (u: University) => {
+    setFeedback(null);
+    setEditingUniId(u.uni_id);
+    setUniName(u.uni_name);
+    setShortCode(u.short_code);
+    setShowForm(true);
+  };
+
+  const startEditGuest = (g: GuestTeam) => {
+    setFeedback(null);
+    setEditingGuestId(g.guest_id);
+    setGuestUniId(g.uni_id);
+    setTeamName(g.team_name);
+    setCoachName(g.coach_name);
+    setContactNo(g.contact_no);
+    setShowForm(true);
+  };
+
+  const startEditAcc = (a: Accommodation) => {
+    setFeedback(null);
+    setEditingAccId(a.acc_id);
+    setAccUniId(a.uni_id);
+    setAccGuestId(a.guest_id ?? '');
+    setAccRole(a.role);
+    setAccGender(a.gender);
+    setRestBuilding(a.rest_building);
+    setRestRoom(a.rest_room);
+    setNightBuilding(a.night_building);
+    setNightFloor(a.night_floor);
+    setNightRoom(a.night_room);
+    setGateDirection(a.gate_direction);
+    setVolunteerName(a.volunteer_name);
+    setVolunteerPhone(a.volunteer_phone);
+    setShowForm(true);
+  };
+
+  const startEditMeal = (m: Meal) => {
+    setFeedback(null);
+    setEditingMealId(m.meal_id);
+    setMealType(m.meal_type);
+    setMealTime(m.meal_time);
+    setMealBuilding(m.building_name);
+    setMealVenue(m.room_or_venue);
+    setShowForm(true);
+  };
+
+  const startEditEvent = (ev: EventSchedule) => {
+    setFeedback(null);
+    setEditingEventId(ev.event_id);
+    setEventTitle(ev.event_title);
+    setEventType(ev.event_type);
+    setEventTime(ev.start_time);
+    setEventBuilding(ev.building_name);
+    setEventRoom(ev.room_no);
+    setShowForm(true);
+  };
+
+  const tabs: { id: AdminTableTab; label: string; count: number }[] = [
+    { id: 'universities', label: 'Universities', count: db.universities.length },
+    { id: 'guests', label: 'Guests_Teams', count: db.guestsTeams.length },
+    { id: 'accommodation', label: 'Accommodation', count: db.accommodations.length },
+    { id: 'meals', label: 'Meals', count: db.meals.length },
+    { id: 'events', label: 'Events_Schedule', count: db.eventsSchedule.length },
+  ];
+
+  const getUniCode = (uniId: number) =>
+    db.universities.find((u) => u.uni_id === uniId)?.short_code ?? `ID:${uniId}`;
+
+  const getTeamName = (guestId: number | null) => {
+    if (guestId === null) return 'All Teams (Cohort Default)';
+    return db.guestsTeams.find((g) => g.guest_id === guestId)?.team_name ?? `Team #${guestId}`;
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Header & Top Controls */}
+      <div className="flex flex-col gap-4 border-b border-slate-200 pb-6 md:flex-row md:items-end md:justify-between">
+        <div>
+          <p className="text-xs font-semibold text-[#2563EB]">
+            Organizer Console
+          </p>
+          <h1 className="font-display mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
+            Admin Database Manager
+          </h1>
+          <p className="mt-1 text-sm text-slate-600">
+            Manage Universities, Teams &amp; Coaches, and strictly segregated Male &amp; Female
+            Student/Teacher Rest &amp; Night Stay records (university-wide or team-specific).
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {confirmReset ? (
+            <div className="flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5">
+              <span className="text-xs font-medium text-amber-900">Restore 4-Uni seed?</span>
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await onResetToDemo();
+                  setConfirmReset(false);
+                  if (res.ok) {
+                    closeForm();
+                    setFeedback({
+                      type: 'ok',
+                      text: 'Database reset to initial 4-university PostgreSQL seed state in Firebase.',
+                    });
+                  } else {
+                    setFeedback({
+                      type: 'err',
+                      text: res.error ?? 'Failed to reset Firebase demo data.',
+                    });
+                  }
+                }}
+                className="min-h-[32px] rounded bg-amber-900 px-2.5 py-1 text-xs font-semibold text-white hover:bg-amber-800"
+              >
+                Confirm
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmReset(false)}
+                className="min-h-[32px] rounded border border-amber-300 bg-white px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmReset(true)}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Reset Demo Data</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setShowClearAllModal(true)}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100 whitespace-nowrap"
+          >
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Clear All Event Data</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onLock}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+          >
+            <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Logout</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Entity Switcher + Add Row Action */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1">
+          {tabs.map((t) => {
+            const active = activeTable === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => {
+                  setActiveTable(t.id);
+                  closeForm();
+                  setFeedback(null);
+                }}
+                className={`min-h-[38px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap tabular-nums ${
+                  active
+                    ? 'bg-[#2563EB] text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <span className="font-mono">{t.label}</span> ({t.count})
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          onClick={openCreateForm}
+          className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0"
+        >
+          <Plus className="h-4 w-4" aria-hidden="true" />
+          <span>Add New Record</span>
+        </button>
+      </div>
+
+      {/* Feedback Banner */}
+      {feedback && (
+        <div
+          role={feedback.type === 'err' ? 'alert' : 'status'}
+          className={`flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+            feedback.type === 'ok'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+              : 'border-rose-200 bg-rose-50 text-rose-900'
+          }`}
+        >
+          <div className="flex items-start gap-2">
+            {feedback.type === 'ok' ? (
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+            ) : (
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" aria-hidden="true" />
+            )}
+            <span className="font-mono leading-relaxed">{feedback.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            aria-label="Dismiss notification"
+            className="rounded p-1 hover:bg-black/5"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Expandable Insert / Update Form */}
+      {showForm && (
+        <div className="rounded-xl border border-slate-300 bg-white p-5 sm:p-6">
+          <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+            <h2 className="font-display text-base font-semibold text-slate-900">
+              {activeTable === 'universities' &&
+                (editingUniId ? `UPDATE Universities (uni_id=${editingUniId})` : 'INSERT INTO Universities')}
+              {activeTable === 'guests' &&
+                (editingGuestId ? `UPDATE Guests_Teams (guest_id=${editingGuestId})` : 'INSERT INTO Guests_Teams')}
+              {activeTable === 'accommodation' &&
+                (editingAccId ? `UPDATE Accommodation (acc_id=${editingAccId})` : 'INSERT INTO Accommodation')}
+              {activeTable === 'meals' &&
+                (editingMealId ? `UPDATE Meals (meal_id=${editingMealId})` : 'INSERT INTO Meals')}
+              {activeTable === 'events' &&
+                (editingEventId ? `UPDATE Events_Schedule (event_id=${editingEventId})` : 'INSERT INTO Events_Schedule')}
+            </h2>
+            <button
+              type="button"
+              onClick={closeForm}
+              className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
+              aria-label="Close form"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          {/* Universities Form */}
+          {activeTable === 'universities' && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (editingUniId !== null) {
+                  handleActionResult(
+                    updateUniversity({
+                      uni_id: editingUniId,
+                      uni_name: uniName,
+                      short_code: shortCode,
+                    }),
+                    `UPDATE Universities SET uni_name='${uniName.trim()}', short_code='${shortCode.trim().toUpperCase()}' WHERE uni_id=${editingUniId};`
+                  );
+                } else {
+                  handleActionResult(
+                    createUniversity({ uni_name: uniName, short_code: shortCode }),
+                    `INSERT INTO Universities (uni_name, short_code) VALUES ('${uniName.trim()}', '${shortCode.trim().toUpperCase()}');`
+                  );
+                }
+              }}
+              className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3"
+            >
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700">
+                  University Full Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={uniName}
+                  onChange={(e) => setUniName(e.target.value)}
+                  placeholder="e.g. Khulna University of Engineering & Technology"
+                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-700 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Short Code</label>
+                <input
+                  type="text"
+                  required
+                  value={shortCode}
+                  onChange={(e) => setShortCode(e.target.value)}
+                  placeholder="e.g. KUET"
+                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm uppercase focus:border-teal-700 focus:outline-none"
+                />
+              </div>
+              <div className="flex items-center gap-2 sm:col-span-3">
+                <button
+                  type="submit"
+                  className="min-h-[42px] rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                >
+                  {editingUniId !== null ? 'Save Changes' : 'Insert University'}
+                </button>
+                <button
+                  type="button"
+                  onClick={closeForm}
+                  className="min-h-[42px] rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Guests_Teams Form */}
+          {activeTable === 'guests' && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (editingGuestId !== null) {
+                  handleActionResult(
+                    updateGuestTeam({
+                      guest_id: editingGuestId,
+                      uni_id: effectiveGuestUniId,
+                      team_name: teamName,
+                      coach_name: coachName,
+                      contact_no: contactNo,
+                    }),
+                    `UPDATE Guests_Teams SET team_name='${teamName.trim()}', coach_name='${coachName.trim()}' WHERE guest_id=${editingGuestId};`
+                  );
+                } else {
+                  handleActionResult(
+                    createGuestTeam({
+                      uni_id: effectiveGuestUniId,
+                      team_name: teamName,
+                      coach_name: coachName,
+                      contact_no: contactNo,
+                    }),
+                    `INSERT INTO Guests_Teams (uni_id, team_name, coach_name, contact_no) VALUES (${effectiveGuestUniId}, '${teamName.trim()}', '${coachName.trim()}', '${contactNo.trim()}');`
+                  );
+                }
+              }}
+              className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4"
+            >
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  University (FK: uni_id)
+                </label>
+                <select
+                  value={effectiveGuestUniId}
+                  onChange={(e) => setGuestUniId(Number(e.target.value))}
+                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                >
+                  {db.universities.map((u) => (
+                    <option key={u.uni_id} value={u.uni_id}>
+                      {u.short_code} — {u.uni_name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Team Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={teamName}
+                  onChange={(e) => setTeamName(e.target.value)}
+                  placeholder="e.g. KUET_ByteForce"
+                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Coach / Faculty Lead Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={coachName}
+                  onChange={(e) => setCoachName(e.target.value)}
+                  placeholder="e.g. Dr. Kamrul Hasan"
+                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Contact No</label>
+                <input
+                  type="text"
+                  required
+                  value={contactNo}
+                  onChange={(e) => setContactNo(e.target.value)}
+                  placeholder="+88017..."
+                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm"
+                />
+              </div>
+              <div className="flex items-end gap-2 sm:col-span-2 lg:col-span-4">
+                <button
+                  type="submit"
+                  className="min-h-[42px] rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                >
+                  {editingGuestId !== null ? 'Save Changes' : 'Insert Team'}
+                </button>
+                <button
+                  type="button"
+                  onClick={closeForm}
+                  className="min-h-[42px] rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Accommodation Form */}
+          {activeTable === 'accommodation' && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const payload = {
+                  uni_id: effectiveAccUniId,
+                  guest_id: accGuestId === '' ? null : Number(accGuestId),
+                  role: accRole,
+                  gender: accGender,
+                  rest_building: restBuilding,
+                  rest_room: restRoom,
+                  night_building: nightBuilding,
+                  night_floor: nightFloor,
+                  night_room: nightRoom,
+                  gate_direction: gateDirection,
+                  volunteer_name: volunteerName,
+                  volunteer_phone: volunteerPhone,
+                };
+                if (editingAccId !== null) {
+                  handleActionResult(
+                    updateAccommodation({ acc_id: editingAccId, ...payload }),
+                    `UPDATE Accommodation SET rest_room='${restRoom.trim()}', night_room='${nightRoom.trim()}' WHERE acc_id=${editingAccId};`
+                  );
+                } else {
+                  handleActionResult(
+                    createAccommodation(payload),
+                    `INSERT INTO Accommodation (uni_id, guest_id, role, gender, ...) VALUES (${effectiveAccUniId}, ${
+                      payload.guest_id ?? 'NULL'
+                    }, '${accRole}', '${accGender}', ...);`
+                  );
+                }
+              }}
+              className="mt-4 space-y-4"
+            >
+              <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                Assign separate Male and Female records for Student or Teacher cohorts in each
+                university, or pick a specific team to assign a custom room override.
+              </p>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    University (FK: uni_id)
+                  </label>
+                  <select
+                    value={effectiveAccUniId}
+                    onChange={(e) => {
+                      setAccUniId(Number(e.target.value));
+                      setAccGuestId('');
+                    }}
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                  >
+                    {db.universities.map((u) => (
+                      <option key={u.uni_id} value={u.uni_id}>
+                        {u.short_code} — {u.uni_name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">Role</label>
+                  <select
+                    value={accRole}
+                    onChange={(e) => {
+                      setAccRole(e.target.value as GuestRole);
+                    }}
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                  >
+                    <option value="Student">Student</option>
+                    <option value="Teacher">Teacher</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Team Scope (Optional FK)
+                  </label>
+                  <select
+                    value={accGuestId}
+                    onChange={(e) =>
+                      setAccGuestId(e.target.value === '' ? '' : Number(e.target.value))
+                    }
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                  >
+                    <option value="">All Teams in University Cohort (NULL)</option>
+                    {availableTeamsForAcc.map((t) => (
+                      <option key={t.guest_id} value={t.guest_id}>
+                        Override: {t.team_name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Wing Gender (CHECK)
+                  </label>
+                  <select
+                    value={accGender}
+                    onChange={(e) => {
+                      const next = e.target.value as AccommodationGender;
+                      setAccGender(next);
+                      if (editingAccId === null) {
+                        if (next === 'Female') {
+                          setRestBuilding('Rose Pavilion (South Female Wing)');
+                          setNightBuilding('Sufia Kamal Hall (Female)');
+                        } else {
+                          setRestBuilding('Academic Annex (North Male Wing)');
+                          setNightBuilding('Shaheed Abdur Rab Hall (Male)');
+                        }
+                      }
+                    }}
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                  >
+                    <option value="Male">Male Wing</option>
+                    <option value="Female">Female Wing</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+                <div className="lg:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700">
+                    Journey Rest Building
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={restBuilding}
+                    onChange={(e) => setRestBuilding(e.target.value)}
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">Rest Room No</label>
+                  <input
+                    type="text"
+                    required
+                    value={restRoom}
+                    onChange={(e) => setRestRoom(e.target.value)}
+                    placeholder="e.g. M-112"
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm"
+                  />
+                </div>
+                <div className="lg:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700">
+                    Night Stay Building
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={nightBuilding}
+                    onChange={(e) => setNightBuilding(e.target.value)}
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">Night Floor</label>
+                  <input
+                    type="text"
+                    required
+                    value={nightFloor}
+                    onChange={(e) => setNightFloor(e.target.value)}
+                    placeholder="e.g. 2nd Floor"
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">Night Room No</label>
+                  <input
+                    type="text"
+                    required
+                    value={nightRoom}
+                    onChange={(e) => setNightRoom(e.target.value)}
+                    placeholder="e.g. 214-A"
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">Volunteer Name</label>
+                  <input
+                    type="text"
+                    required
+                    value={volunteerName}
+                    onChange={(e) => setVolunteerName(e.target.value)}
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div className="lg:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700">
+                    Volunteer Phone
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={volunteerPhone}
+                    onChange={(e) => setVolunteerPhone(e.target.value)}
+                    placeholder="+88017..."
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Direction from Main Gate
+                </label>
+                <textarea
+                  rows={2}
+                  required
+                  value={gateDirection}
+                  onChange={(e) => setGateDirection(e.target.value)}
+                  placeholder="Clear walking directions from the campus Main Gate..."
+                  className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="submit"
+                  className="min-h-[42px] rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                >
+                  {editingAccId !== null ? 'Save Allocation' : 'Insert Accommodation'}
+                </button>
+                <button
+                  type="button"
+                  onClick={closeForm}
+                  className="min-h-[42px] rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Meals Form */}
+          {activeTable === 'meals' && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (editingMealId !== null) {
+                  handleActionResult(
+                    updateMeal({
+                      meal_id: editingMealId,
+                      meal_type: mealType,
+                      meal_time: mealTime,
+                      building_name: mealBuilding,
+                      room_or_venue: mealVenue,
+                    }),
+                    `UPDATE Meals SET meal_time='${mealTime.trim()}' WHERE meal_id=${editingMealId};`
+                  );
+                } else {
+                  handleActionResult(
+                    createMeal({
+                      meal_type: mealType,
+                      meal_time: mealTime,
+                      building_name: mealBuilding,
+                      room_or_venue: mealVenue,
+                    }),
+                    `INSERT INTO Meals (meal_type, meal_time, building_name, room_or_venue) VALUES ('${mealType}', ...);`
+                  );
+                }
+              }}
+              className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4"
+            >
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Meal Type (CHECK)
+                </label>
+                <select
+                  value={mealType}
+                  onChange={(e) => setMealType(e.target.value as MealType)}
+                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                >
+                  <option value="Breakfast">Breakfast</option>
+                  <option value="Lunch">Lunch</option>
+                  <option value="Snacks">Snacks</option>
+                  <option value="Dinner">Dinner</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Meal Time</label>
+                <input
+                  type="text"
+                  required
+                  value={mealTime}
+                  onChange={(e) => setMealTime(e.target.value)}
+                  placeholder="01:15 PM – 02:30 PM"
+                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Building Name</label>
+                <input
+                  type="text"
+                  required
+                  value={mealBuilding}
+                  onChange={(e) => setMealBuilding(e.target.value)}
+                  placeholder="Central Cafeteria Complex"
+                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Room / Venue</label>
+                <input
+                  type="text"
+                  required
+                  value={mealVenue}
+                  onChange={(e) => setMealVenue(e.target.value)}
+                  placeholder="Main Dining Hall"
+                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="flex items-center gap-2 sm:col-span-2 lg:col-span-4">
+                <button
+                  type="submit"
+                  className="min-h-[42px] rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                >
+                  {editingMealId !== null ? 'Save Meal' : 'Insert Meal'}
+                </button>
+                <button
+                  type="button"
+                  onClick={closeForm}
+                  className="min-h-[42px] rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Events Form */}
+          {activeTable === 'events' && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (editingEventId !== null) {
+                  handleActionResult(
+                    updateEvent({
+                      event_id: editingEventId,
+                      event_title: eventTitle,
+                      event_type: eventType,
+                      start_time: eventTime,
+                      building_name: eventBuilding,
+                      room_no: eventRoom,
+                    }),
+                    `UPDATE Events_Schedule SET event_title='${eventTitle.trim()}' WHERE event_id=${editingEventId};`
+                  );
+                } else {
+                  handleActionResult(
+                    createEvent({
+                      event_title: eventTitle,
+                      event_type: eventType,
+                      start_time: eventTime,
+                      building_name: eventBuilding,
+                      room_no: eventRoom,
+                    }),
+                    `INSERT INTO Events_Schedule (event_title, event_type, ...) VALUES ('${eventTitle.trim()}', '${eventType}', ...);`
+                  );
+                }
+              }}
+              className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
+            >
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700">Event Title</label>
+                <input
+                  type="text"
+                  required
+                  value={eventTitle}
+                  onChange={(e) => setEventTitle(e.target.value)}
+                  placeholder="e.g. Closing Ceremony & Prize Distribution"
+                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Event Type (CHECK)
+                </label>
+                <select
+                  value={eventType}
+                  onChange={(e) => setEventType(e.target.value as EventType)}
+                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                >
+                  <option value="Reporting">Reporting</option>
+                  <option value="Contest">Contest</option>
+                  <option value="Ceremony">Ceremony</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Start Time</label>
+                <input
+                  type="text"
+                  required
+                  value={eventTime}
+                  onChange={(e) => setEventTime(e.target.value)}
+                  placeholder="06:00 PM – 07:45 PM"
+                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Building Name</label>
+                <input
+                  type="text"
+                  required
+                  value={eventBuilding}
+                  onChange={(e) => setEventBuilding(e.target.value)}
+                  placeholder="Central Auditorium"
+                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Room / Hall No</label>
+                <input
+                  type="text"
+                  required
+                  value={eventRoom}
+                  onChange={(e) => setEventRoom(e.target.value)}
+                  placeholder="Main Hall"
+                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="flex items-center gap-2 sm:col-span-2 lg:col-span-3">
+                <button
+                  type="submit"
+                  className="min-h-[42px] rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                >
+                  {editingEventId !== null ? 'Save Event' : 'Insert Event'}
+                </button>
+                <button
+                  type="button"
+                  onClick={closeForm}
+                  className="min-h-[42px] rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      )}
+
+      {/* Data Tables */}
+      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <div className="overflow-x-auto">
+          {activeTable === 'universities' && (
+            <table className="w-full min-w-[540px] border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                  <th className="px-4 py-3 font-mono font-semibold">uni_id (PK)</th>
+                  <th className="px-4 py-3 font-mono font-semibold">short_code</th>
+                  <th className="px-4 py-3 font-mono font-semibold">uni_name</th>
+                  <th className="px-4 py-3 text-right font-semibold">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {db.universities.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="px-4 py-8 text-center text-xs text-slate-500">
+                      No universities recorded. Click &ldquo;Add New Record&rdquo; to add one.
+                    </td>
+                  </tr>
+                ) : (
+                  db.universities.map((u) => (
+                    <tr key={u.uni_id} className="hover:bg-slate-50/70">
+                      <td className="px-4 py-3 font-mono text-slate-500 tabular-nums">{u.uni_id}</td>
+                      <td className="px-4 py-3 font-mono font-semibold text-teal-800">
+                        {u.short_code}
+                      </td>
+                      <td className="px-4 py-3 font-medium text-slate-900">{u.uni_name}</td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => startEditUni(u)}
+                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                            aria-label={`Edit ${u.short_code}`}
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingKey === `uni-${u.uni_id}`}
+                            onClick={() => handleOpenUniversityDelete(u)}
+                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-rose-600 hover:bg-rose-50 disabled:opacity-40"
+                            aria-label={`Delete ${u.short_code}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          )}
+
+          {activeTable === 'guests' && (
+            <table className="w-full min-w-[680px] border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                  <th className="px-4 py-3 font-mono font-semibold">guest_id (PK)</th>
+                  <th className="px-4 py-3 font-mono font-semibold">uni_id (FK)</th>
+                  <th className="px-4 py-3 font-mono font-semibold">team_name</th>
+                  <th className="px-4 py-3 font-mono font-semibold">coach_name</th>
+                  <th className="px-4 py-3 font-mono font-semibold">contact_no</th>
+                  <th className="px-4 py-3 text-right font-semibold">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {db.guestsTeams.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-8 text-center text-xs text-slate-500">
+                      No teams recorded. Click &ldquo;Add New Record&rdquo; to register a team.
+                    </td>
+                  </tr>
+                ) : (
+                  db.guestsTeams.map((g) => (
+                    <tr key={g.guest_id} className="hover:bg-slate-50/70">
+                      <td className="px-4 py-3 font-mono text-slate-500 tabular-nums">
+                        {g.guest_id}
+                      </td>
+                      <td className="px-4 py-3 font-mono text-slate-700">
+                        {g.uni_id} ({getUniCode(g.uni_id)})
+                      </td>
+                      <td className="px-4 py-3 font-semibold text-slate-900">{g.team_name}</td>
+                      <td className="px-4 py-3 text-slate-700">{g.coach_name}</td>
+                      <td className="px-4 py-3 font-mono text-slate-600 tabular-nums">
+                        {g.contact_no}
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => startEditGuest(g)}
+                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-slate-600 hover:bg-slate-100"
+                            aria-label={`Edit ${g.team_name}`}
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingKey === `guest-${g.guest_id}`}
+                            onClick={() =>
+                              handleRowDelete(
+                                `guest-${g.guest_id}`,
+                                () => deleteGuestTeam(g.guest_id),
+                                `DELETE FROM Guests_Teams WHERE guest_id=${g.guest_id};`
+                              )
+                            }
+                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-rose-600 hover:bg-rose-50 disabled:opacity-40"
+                            aria-label={`Delete ${g.team_name}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          )}
+
+          {activeTable === 'accommodation' && (
+            <table className="w-full min-w-[860px] border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                  <th className="px-4 py-3 font-mono font-semibold">acc_id</th>
+                  <th className="px-4 py-3 font-mono font-semibold">Cohort &amp; Scope</th>
+                  <th className="px-4 py-3 font-mono font-semibold">Rest Room</th>
+                  <th className="px-4 py-3 font-mono font-semibold">Night Stay</th>
+                  <th className="px-4 py-3 font-mono font-semibold">Volunteer</th>
+                  <th className="px-4 py-3 text-right font-semibold">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {db.accommodations.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-8 text-center text-xs text-slate-500">
+                      No accommodation allocations recorded. Click &ldquo;Add New Record&rdquo; to assign rooms.
+                    </td>
+                  </tr>
+                ) : (
+                  db.accommodations.map((a) => (
+                    <tr key={a.acc_id} className="hover:bg-slate-50/70">
+                      <td className="px-4 py-3 font-mono text-slate-500 tabular-nums">{a.acc_id}</td>
+                      <td className="px-4 py-3">
+                        <div>
+                          <span className="font-semibold text-slate-900">{getUniCode(a.uni_id)}</span>
+                          <span className="text-slate-400"> · </span>
+                          <span>{a.role}</span>
+                          <span className="text-slate-400"> · </span>
+                          <span
+                            className={`font-semibold ${
+                              a.gender === 'Male' ? 'text-indigo-700' : 'text-rose-700'
+                            }`}
+                          >
+                            {a.gender} Wing
+                          </span>
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-slate-500">
+                          {getTeamName(a.guest_id ?? null)}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="font-medium text-slate-900">{a.rest_building}</div>
+                        <div className="font-mono text-[11px] text-slate-500">{a.rest_room}</div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="font-medium text-slate-900">{a.night_building}</div>
+                        <div className="font-mono text-[11px] text-slate-500">
+                          {a.night_floor} · {a.night_room}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="font-medium text-slate-900">{a.volunteer_name}</div>
+                        <div className="font-mono text-[11px] text-slate-500 tabular-nums">
+                          {a.volunteer_phone}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => startEditAcc(a)}
+                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-slate-600 hover:bg-slate-100"
+                            aria-label={`Edit accommodation ${a.acc_id}`}
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingKey === `acc-${a.acc_id}`}
+                            onClick={() =>
+                              handleRowDelete(
+                                `acc-${a.acc_id}`,
+                                () => deleteAccommodation(a.acc_id),
+                                `DELETE FROM Accommodation WHERE acc_id=${a.acc_id};`
+                              )
+                            }
+                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-rose-600 hover:bg-rose-50 disabled:opacity-40"
+                            aria-label={`Delete accommodation ${a.acc_id}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          )}
+
+          {activeTable === 'meals' && (
+            <table className="w-full min-w-[600px] border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                  <th className="px-4 py-3 font-mono font-semibold">meal_id</th>
+                  <th className="px-4 py-3 font-mono font-semibold">meal_type</th>
+                  <th className="px-4 py-3 font-mono font-semibold">meal_time</th>
+                  <th className="px-4 py-3 font-mono font-semibold">building_name · room_or_venue</th>
+                  <th className="px-4 py-3 text-right font-semibold">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {db.meals.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-4 py-8 text-center text-xs text-slate-500">
+                      No meal timings recorded. Click &ldquo;Add New Record&rdquo; to schedule meals.
+                    </td>
+                  </tr>
+                ) : (
+                  db.meals.map((m) => (
+                    <tr key={m.meal_id} className="hover:bg-slate-50/70">
+                      <td className="px-4 py-3 font-mono text-slate-500 tabular-nums">{m.meal_id}</td>
+                      <td className="px-4 py-3 font-semibold text-slate-900">{m.meal_type}</td>
+                      <td className="px-4 py-3 font-mono text-teal-800 tabular-nums">{m.meal_time}</td>
+                      <td className="px-4 py-3 text-slate-700">
+                        {m.building_name} · {m.room_or_venue}
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => startEditMeal(m)}
+                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-slate-600 hover:bg-slate-100"
+                            aria-label={`Edit ${m.meal_type}`}
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingKey === `meal-${m.meal_id}`}
+                            onClick={() =>
+                              handleRowDelete(
+                                `meal-${m.meal_id}`,
+                                () => deleteMeal(m.meal_id),
+                                `DELETE FROM Meals WHERE meal_id=${m.meal_id};`
+                              )
+                            }
+                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-rose-600 hover:bg-rose-50 disabled:opacity-40"
+                            aria-label={`Delete ${m.meal_type}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          )}
+
+          {activeTable === 'events' && (
+            <table className="w-full min-w-[660px] border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                  <th className="px-4 py-3 font-mono font-semibold">event_id</th>
+                  <th className="px-4 py-3 font-mono font-semibold">event_type</th>
+                  <th className="px-4 py-3 font-mono font-semibold">event_title</th>
+                  <th className="px-4 py-3 font-mono font-semibold">start_time</th>
+                  <th className="px-4 py-3 font-mono font-semibold">location</th>
+                  <th className="px-4 py-3 text-right font-semibold">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {db.eventsSchedule.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-8 text-center text-xs text-slate-500">
+                      No events scheduled. Click &ldquo;Add New Record&rdquo; to create an event.
+                    </td>
+                  </tr>
+                ) : (
+                  db.eventsSchedule.map((ev) => (
+                    <tr key={ev.event_id} className="hover:bg-slate-50/70">
+                      <td className="px-4 py-3 font-mono text-slate-500 tabular-nums">
+                        {ev.event_id}
+                      </td>
+                      <td className="px-4 py-3 font-semibold text-teal-800">{ev.event_type}</td>
+                      <td className="px-4 py-3 font-medium text-slate-900">{ev.event_title}</td>
+                      <td className="px-4 py-3 font-mono text-slate-700 tabular-nums">
+                        {ev.start_time}
+                      </td>
+                      <td className="px-4 py-3 text-slate-700">
+                        {ev.building_name} · {ev.room_no}
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => startEditEvent(ev)}
+                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-slate-600 hover:bg-slate-100"
+                            aria-label={`Edit ${ev.event_title}`}
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingKey === `event-${ev.event_id}`}
+                            onClick={() =>
+                              handleRowDelete(
+                                `event-${ev.event_id}`,
+                                () => deleteEvent(ev.event_id),
+                                `DELETE FROM Events_Schedule WHERE event_id=${ev.event_id};`
+                              )
+                            }
+                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-rose-600 hover:bg-rose-50 disabled:opacity-40"
+                            aria-label={`Delete ${ev.event_title}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+
+      {/* University Cascade Delete Confirmation Modal */}
+      {pendingUniDelete && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+          onClick={() => setPendingUniDelete(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="uni-delete-modal-title"
+        >
+          <div
+            className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-rose-100 text-rose-600">
+                <AlertTriangle className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <div className="flex-1">
+                <h2
+                  id="uni-delete-modal-title"
+                  className="font-display text-base font-bold text-slate-900"
+                >
+                  Delete {pendingUniDelete.uni.short_code}?
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                  {pendingUniDelete.teamCount > 0 || pendingUniDelete.accCount > 0 ? (
+                    <>
+                      <strong className="text-slate-900">{pendingUniDelete.uni.uni_name}</strong>{' '}
+                      currently has{' '}
+                      <strong className="text-rose-700">
+                        {pendingUniDelete.teamCount} linked team(s)
+                      </strong>{' '}
+                      and{' '}
+                      <strong className="text-rose-700">
+                        {pendingUniDelete.accCount} accommodation record(s)
+                      </strong>
+                      . Confirming will cascade-delete the university along with all its linked
+                      teams and rooms from Firebase.
+                    </>
+                  ) : (
+                    <>
+                      Remove <strong className="text-slate-900">{pendingUniDelete.uni.uni_name}</strong>{' '}
+                      from the database? This cannot be undone.
+                    </>
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingUniDelete(null)}
+                className="min-h-[40px] rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingKey === `uni-${pendingUniDelete.uni.uni_id}`}
+                onClick={handleConfirmUniversityDelete}
+                className="min-h-[40px] rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                {pendingUniDelete.teamCount > 0 || pendingUniDelete.accCount > 0
+                  ? 'Cascade Delete University & Linked Data'
+                  : 'Delete University'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Clear All Event Data Confirmation Modal */}
+      {showClearAllModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+          onClick={() => !isClearingAll && setShowClearAllModal(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="clear-all-modal-title"
+        >
+          <div
+            className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-rose-100 text-rose-600">
+                <AlertTriangle className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <div className="flex-1">
+                <h2
+                  id="clear-all-modal-title"
+                  className="font-display text-base font-bold text-slate-900"
+                >
+                  Clear All Event Data?
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                  This will remove all records from{' '}
+                  <span className="font-mono font-semibold text-slate-800">Universities</span>,{' '}
+                  <span className="font-mono font-semibold text-slate-800">Guests_Teams</span>,{' '}
+                  <span className="font-mono font-semibold text-slate-800">Accommodation</span>,{' '}
+                  <span className="font-mono font-semibold text-slate-800">Meals</span>, and{' '}
+                  <span className="font-mono font-semibold text-slate-800">Events_Schedule</span>{' '}
+                  in Firebase Realtime Database so you can start a new event cleanly.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={isClearingAll}
+                onClick={() => setShowClearAllModal(false)}
+                className="min-h-[40px] rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isClearingAll}
+                onClick={handleConfirmClearAll}
+                className="min-h-[40px] rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                {isClearingAll ? 'Clearing...' : 'Yes, Clear Everything'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,6 @@
+{
+  "name": "University Guest Management System",
+  "description": "PostgreSQL-backed University Guest Management System with gender- and role-segregated accommodation lookup, common meal and event schedules, admin CRUD console, and interactive SQL schema viewer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
