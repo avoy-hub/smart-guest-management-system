@@ -100,17 +100,17 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
   // GuestTeam Form
   const [editingGuestId, setEditingGuestId] = useState<number | null>(null);
-  const [guestUniId, setGuestUniId] = useState<number>(db.universities[0]?.uni_id ?? 1);
+  const [guestUniId, setGuestUniId] = useState<number | ''>('');
   const [teamName, setTeamName] = useState('');
   const [coachName, setCoachName] = useState('');
   const [contactNo, setContactNo] = useState('');
 
   // Accommodation Form
   const [editingAccId, setEditingAccId] = useState<number | null>(null);
-  const [accUniId, setAccUniId] = useState<number>(db.universities[0]?.uni_id ?? 1);
+  const [accUniId, setAccUniId] = useState<number | ''>('');
   const [accGuestId, setAccGuestId] = useState<number | ''>('');
-  const [accRole, setAccRole] = useState<GuestRole>('Student');
-  const [accGender, setAccGender] = useState<AccommodationGender>('Male');
+  const [accRole, setAccRole] = useState<GuestRole | ''>('');
+  const [accGender, setAccGender] = useState<AccommodationGender | ''>('');
   const [restBuilding, setRestBuilding] = useState('');
   const [restRoom, setRestRoom] = useState('');
   const [nightBuilding, setNightBuilding] = useState('');
@@ -122,7 +122,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
   // Meal Form
   const [editingMealId, setEditingMealId] = useState<number | null>(null);
-  const [mealType, setMealType] = useState<MealType>('Breakfast');
+  const [mealType, setMealType] = useState<MealType | ''>('');
   const [mealTime, setMealTime] = useState('');
   const [mealBuilding, setMealBuilding] = useState('');
   const [mealVenue, setMealVenue] = useState('');
@@ -130,20 +130,23 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   // Event Form
   const [editingEventId, setEditingEventId] = useState<number | null>(null);
   const [eventTitle, setEventTitle] = useState('');
-  const [eventType, setEventType] = useState<EventType>('Reporting');
+  const [eventType, setEventType] = useState<EventType | ''>('');
   const [eventTime, setEventTime] = useState('');
   const [eventBuilding, setEventBuilding] = useState('');
   const [eventRoom, setEventRoom] = useState('');
 
-  const effectiveGuestUniId = db.universities.some((u) => u.uni_id === guestUniId)
-    ? guestUniId
-    : (db.universities[0]?.uni_id ?? guestUniId);
+  const effectiveGuestUniId: number | '' =
+    guestUniId !== '' && db.universities.some((u) => u.uni_id === guestUniId)
+      ? guestUniId
+      : '';
 
-  const effectiveAccUniId = db.universities.some((u) => u.uni_id === accUniId)
-    ? accUniId
-    : (db.universities[0]?.uni_id ?? accUniId);
+  const effectiveAccUniId: number | '' =
+    accUniId !== '' && db.universities.some((u) => u.uni_id === accUniId)
+      ? accUniId
+      : '';
 
   const availableTeamsForAcc = useMemo(() => {
+    if (effectiveAccUniId === '') return [];
     return db.guestsTeams.filter((g) => g.uni_id === effectiveAccUniId);
   }, [db.guestsTeams, effectiveAccUniId]);
 
@@ -313,19 +316,19 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       setShortCode('');
     } else if (activeTable === 'guests') {
       setEditingGuestId(null);
-      setGuestUniId(db.universities[0]?.uni_id ?? 1);
+      setGuestUniId('');
       setTeamName('');
       setCoachName('');
       setContactNo('');
     } else if (activeTable === 'accommodation') {
       setEditingAccId(null);
-      setAccUniId(db.universities[0]?.uni_id ?? 1);
+      setAccUniId('');
       setAccGuestId('');
-      setAccRole('Student');
-      setAccGender('Male');
-      setRestBuilding('Academic Annex (North Male Wing)');
+      setAccRole('');
+      setAccGender('');
+      setRestBuilding('');
       setRestRoom('');
-      setNightBuilding('Shaheed Abdur Rab Hall (Male)');
+      setNightBuilding('');
       setNightFloor('');
       setNightRoom('');
       setGateDirection('');
@@ -333,14 +336,14 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       setVolunteerPhone('');
     } else if (activeTable === 'meals') {
       setEditingMealId(null);
-      setMealType('Breakfast');
+      setMealType('');
       setMealTime('');
       setMealBuilding('');
       setMealVenue('');
     } else if (activeTable === 'events') {
       setEditingEventId(null);
       setEventTitle('');
-      setEventType('Reporting');
+      setEventType('');
       setEventTime('');
       setEventBuilding('');
       setEventRoom('');
@@ -664,6 +667,13 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
+                if (effectiveGuestUniId === '') {
+                  setFeedback({
+                    type: 'err',
+                    text: 'Please select a University before saving this team.',
+                  });
+                  return;
+                }
                 if (editingGuestId !== null) {
                   handleActionResult(
                     updateGuestTeam({
@@ -695,9 +705,13 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 </label>
                 <select
                   value={effectiveGuestUniId}
-                  onChange={(e) => setGuestUniId(Number(e.target.value))}
+                  onChange={(e) => {
+                    setGuestUniId(e.target.value === '' ? '' : Number(e.target.value));
+                    if (feedback?.type === 'err') setFeedback(null);
+                  }}
                   className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
                 >
+                  <option value="">Select University</option>
                   {db.universities.map((u) => (
                     <option key={u.uni_id} value={u.uni_id}>
                       {u.short_code} — {u.uni_name}
@@ -765,6 +779,27 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
+                if (effectiveAccUniId === '') {
+                  setFeedback({
+                    type: 'err',
+                    text: 'Please select a University before saving this accommodation record.',
+                  });
+                  return;
+                }
+                if (accRole === '') {
+                  setFeedback({
+                    type: 'err',
+                    text: 'Please select a Role (Student or Teacher) before saving.',
+                  });
+                  return;
+                }
+                if (accGender === '') {
+                  setFeedback({
+                    type: 'err',
+                    text: 'Please select a Wing Gender (Male or Female) before saving.',
+                  });
+                  return;
+                }
                 const payload = {
                   uni_id: effectiveAccUniId,
                   guest_id: accGuestId === '' ? null : Number(accGuestId),
@@ -807,11 +842,13 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   <select
                     value={effectiveAccUniId}
                     onChange={(e) => {
-                      setAccUniId(Number(e.target.value));
+                      setAccUniId(e.target.value === '' ? '' : Number(e.target.value));
                       setAccGuestId('');
+                      if (feedback?.type === 'err') setFeedback(null);
                     }}
                     className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
                   >
+                    <option value="">Select University</option>
                     {db.universities.map((u) => (
                       <option key={u.uni_id} value={u.uni_id}>
                         {u.short_code} — {u.uni_name}
@@ -824,10 +861,12 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   <select
                     value={accRole}
                     onChange={(e) => {
-                      setAccRole(e.target.value as GuestRole);
+                      setAccRole(e.target.value as GuestRole | '');
+                      if (feedback?.type === 'err') setFeedback(null);
                     }}
                     className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
                   >
+                    <option value="">Select Role</option>
                     <option value="Student">Student</option>
                     <option value="Teacher">Teacher</option>
                   </select>
@@ -838,12 +877,17 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   </label>
                   <select
                     value={accGuestId}
+                    disabled={effectiveAccUniId === ''}
                     onChange={(e) =>
                       setAccGuestId(e.target.value === '' ? '' : Number(e.target.value))
                     }
-                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:bg-slate-50 disabled:text-slate-400"
                   >
-                    <option value="">All Teams in University Cohort (NULL)</option>
+                    <option value="">
+                      {effectiveAccUniId === ''
+                        ? 'Select Team (Pick University first)'
+                        : 'Select Team (Optional — All Teams in Cohort)'}
+                    </option>
                     {availableTeamsForAcc.map((t) => (
                       <option key={t.guest_id} value={t.guest_id}>
                         Override: {t.team_name}
@@ -858,20 +902,25 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   <select
                     value={accGender}
                     onChange={(e) => {
-                      const next = e.target.value as AccommodationGender;
+                      const next = e.target.value as AccommodationGender | '';
                       setAccGender(next);
+                      if (feedback?.type === 'err') setFeedback(null);
                       if (editingAccId === null) {
                         if (next === 'Female') {
                           setRestBuilding('Rose Pavilion (South Female Wing)');
                           setNightBuilding('Sufia Kamal Hall (Female)');
-                        } else {
+                        } else if (next === 'Male') {
                           setRestBuilding('Academic Annex (North Male Wing)');
                           setNightBuilding('Shaheed Abdur Rab Hall (Male)');
+                        } else {
+                          setRestBuilding('');
+                          setNightBuilding('');
                         }
                       }
                     }}
                     className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
                   >
+                    <option value="">Select Wing Gender</option>
                     <option value="Male">Male Wing</option>
                     <option value="Female">Female Wing</option>
                   </select>
@@ -998,6 +1047,13 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
+                if (mealType === '') {
+                  setFeedback({
+                    type: 'err',
+                    text: 'Please select a Meal Type before saving.',
+                  });
+                  return;
+                }
                 if (editingMealId !== null) {
                   handleActionResult(
                     updateMeal({
@@ -1029,9 +1085,13 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 </label>
                 <select
                   value={mealType}
-                  onChange={(e) => setMealType(e.target.value as MealType)}
+                  onChange={(e) => {
+                    setMealType(e.target.value as MealType | '');
+                    if (feedback?.type === 'err') setFeedback(null);
+                  }}
                   className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
                 >
+                  <option value="">Select Meal Type</option>
                   <option value="Breakfast">Breakfast</option>
                   <option value="Lunch">Lunch</option>
                   <option value="Snacks">Snacks</option>
@@ -1094,6 +1154,13 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
+                if (eventType === '') {
+                  setFeedback({
+                    type: 'err',
+                    text: 'Please select an Event Type before saving.',
+                  });
+                  return;
+                }
                 if (editingEventId !== null) {
                   handleActionResult(
                     updateEvent({
@@ -1138,9 +1205,13 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 </label>
                 <select
                   value={eventType}
-                  onChange={(e) => setEventType(e.target.value as EventType)}
+                  onChange={(e) => {
+                    setEventType(e.target.value as EventType | '');
+                    if (feedback?.type === 'err') setFeedback(null);
+                  }}
                   className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
                 >
+                  <option value="">Select Event Type</option>
                   <option value="Reporting">Reporting</option>
                   <option value="Contest">Contest</option>
                   <option value="Ceremony">Ceremony</option>

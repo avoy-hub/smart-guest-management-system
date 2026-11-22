@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   ArrowRight,
   BedDouble,
   Building2,
@@ -43,37 +44,36 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
   lookupGuestDashboard,
   onNavigateToAdmin,
 }) => {
-  const [selectedUniId, setSelectedUniId] = useState<number>(
-    db.universities[0]?.uni_id ?? 1
-  );
+  const [selectedUniId, setSelectedUniId] = useState<number | ''>('');
   const [selectedGuestId, setSelectedGuestId] = useState<number | ''>('');
   const [selectedRole, setSelectedRole] = useState<GuestRole>('Student');
   const [selectedGender, setSelectedGender] = useState<AccommodationGender>('Male');
   const [activeResult, setActiveResult] = useState<GuestLookupResult | null>(null);
+  const [lookupError, setLookupError] = useState('');
   const [showSqlInspector, setShowSqlInspector] = useState(false);
   const [copiedSql, setCopiedSql] = useState(false);
   const [imageFailed, setImageFailed] = useState(false);
 
-  // Ensure selectedUniId remains valid if universities change
+  // Reset selectedUniId if the chosen university was removed in Admin Panel
   useEffect(() => {
-    if (!db.universities.some((u) => u.uni_id === selectedUniId)) {
-      setSelectedUniId(db.universities[0]?.uni_id ?? 0);
+    if (selectedUniId !== '' && !db.universities.some((u) => u.uni_id === selectedUniId)) {
+      setSelectedUniId('');
+      setSelectedGuestId('');
+      setActiveResult(null);
     }
   }, [db.universities, selectedUniId]);
 
   // All teams belonging to the selected University (plain clean team names)
   const matchingTeams = useMemo(() => {
+    if (selectedUniId === '') return [];
     return db.guestsTeams.filter((g) => g.uni_id === selectedUniId);
   }, [db.guestsTeams, selectedUniId]);
 
-  // Auto-select first matching team when University changes
+  // Reset selectedGuestId only if it no longer exists under the chosen university
   useEffect(() => {
-    if (matchingTeams.length > 0) {
-      if (!matchingTeams.some((m) => m.guest_id === selectedGuestId)) {
-        setSelectedGuestId(matchingTeams[0].guest_id);
-      }
-    } else {
+    if (selectedGuestId !== '' && !matchingTeams.some((m) => m.guest_id === selectedGuestId)) {
       setSelectedGuestId('');
+      setActiveResult(null);
     }
   }, [matchingTeams, selectedGuestId]);
 
@@ -95,16 +95,38 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
     lookupGuestDashboard,
   ]);
 
-  const handleTeamChange = (guestId: number) => {
-    setSelectedGuestId(guestId);
+  const handleUniversityChange = (rawVal: string) => {
+    const nextUniId = rawVal === '' ? '' : Number(rawVal);
+    setSelectedUniId(nextUniId);
+    setSelectedGuestId('');
+    setActiveResult(null);
+    if (lookupError) setLookupError('');
+  };
+
+  const handleTeamChange = (rawVal: string) => {
+    const nextGuestId = rawVal === '' ? '' : Number(rawVal);
+    setSelectedGuestId(nextGuestId);
+    if (nextGuestId === '') {
+      setActiveResult(null);
+    }
+    if (lookupError) setLookupError('');
   };
 
   const handleLookupSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (typeof selectedGuestId === 'number') {
-      const res = lookupGuestDashboard(selectedGuestId, selectedRole, selectedGender);
-      setActiveResult(res);
+    if (selectedUniId === '') {
+      setLookupError('Please select your University first.');
+      setActiveResult(null);
+      return;
     }
+    if (typeof selectedGuestId !== 'number') {
+      setLookupError('Please select your Team before viewing your room and schedule.');
+      setActiveResult(null);
+      return;
+    }
+    setLookupError('');
+    const res = lookupGuestDashboard(selectedGuestId, selectedRole, selectedGender);
+    setActiveResult(res);
   };
 
   const handleSwitchRole = (nextRole: GuestRole) => {
@@ -205,9 +227,10 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
               <select
                 id="lookup-uni"
                 value={selectedUniId}
-                onChange={(e) => setSelectedUniId(Number(e.target.value))}
+                onChange={(e) => handleUniversityChange(e.target.value)}
                 className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20"
               >
+                <option value="">Select University</option>
                 {db.universities.map((u) => (
                   <option key={u.uni_id} value={u.uni_id}>
                     {u.short_code} — {u.uni_name}
@@ -226,25 +249,26 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                   Team Name
                 </label>
                 <span className="text-xs text-slate-500 tabular-nums">
-                  {matchingTeams.length} teams
+                  {selectedUniId === '' ? 'Pick university' : `${matchingTeams.length} teams`}
                 </span>
               </div>
               <select
                 id="lookup-team"
                 value={selectedGuestId}
-                onChange={(e) => handleTeamChange(Number(e.target.value))}
-                disabled={matchingTeams.length === 0}
+                onChange={(e) => handleTeamChange(e.target.value)}
+                disabled={selectedUniId === '' || matchingTeams.length === 0}
                 className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20"
               >
-                {matchingTeams.length === 0 ? (
-                  <option value="">No team listed for this university</option>
-                ) : (
-                  matchingTeams.map((team) => (
-                    <option key={team.guest_id} value={team.guest_id}>
-                      {team.team_name}
-                    </option>
-                  ))
-                )}
+                <option value="">
+                  {selectedUniId !== '' && matchingTeams.length === 0
+                    ? 'No team listed for this university'
+                    : 'Select Team'}
+                </option>
+                {matchingTeams.map((team) => (
+                  <option key={team.guest_id} value={team.guest_id}>
+                    {team.team_name}
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -298,10 +322,19 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
               </div>
             </div>
 
+            {lookupError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs font-medium text-amber-900"
+              >
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden="true" />
+                <span>{lookupError}</span>
+              </div>
+            )}
+
             <button
               type="submit"
-              disabled={typeof selectedGuestId !== 'number'}
-              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500 whitespace-nowrap"
+              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-blue-700 whitespace-nowrap"
             >
               <span>View My Room &amp; Schedule</span>
               <ArrowRight className="h-4 w-4" aria-hidden="true" />
