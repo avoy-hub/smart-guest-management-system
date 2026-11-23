@@ -1,14 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { CalendarDays, Database, Download, LogOut, Menu, Search, ShieldCheck, X } from 'lucide-react';
+import { CalendarDays, LogOut, Menu, Search, ShieldCheck, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 
-export type ActiveTab = 'lookup' | 'schedule' | 'schema' | 'admin';
+export type ActiveTab = 'lookup' | 'schedule' | 'admin';
 
 interface TopNavProps {
   activeTab: ActiveTab;
   onSelectTab: (tab: ActiveTab) => void;
   isOrganizerUnlocked: boolean;
-  onDownloadSchema: () => void;
   onLockOrganizer: () => void;
 }
 
@@ -23,7 +22,6 @@ interface NavItem {
 const ALL_NAV_ITEMS: NavItem[] = [
   { id: 'lookup', label: 'Guest Lookup', mobileLabel: 'Lookup', icon: Search },
   { id: 'schedule', label: 'Meals & Events', mobileLabel: 'Venue', icon: CalendarDays },
-  { id: 'schema', label: 'Schema & SQL', mobileLabel: 'Schema', icon: Database, organizerOnly: true },
   { id: 'admin', label: 'Admin Panel', mobileLabel: 'Admin', icon: ShieldCheck, organizerOnly: true },
 ];
 
@@ -31,7 +29,6 @@ export const TopNav: React.FC<TopNavProps> = ({
   activeTab,
   onSelectTab,
   isOrganizerUnlocked,
-  onDownloadSchema,
   onLockOrganizer,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -53,11 +50,6 @@ export const TopNav: React.FC<TopNavProps> = ({
 
   const handleMobileSelect = (tab: ActiveTab) => {
     onSelectTab(tab);
-    setMobileMenuOpen(false);
-  };
-
-  const handleMobileDownload = () => {
-    onDownloadSchema();
     setMobileMenuOpen(false);
   };
 
@@ -112,20 +104,11 @@ export const TopNav: React.FC<TopNavProps> = ({
 
           {/* Zone 3 (Desktop md+): Revealed only after Admin unlock */}
           {isOrganizerUnlocked ? (
-            <div className="hidden md:flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={onDownloadSchema}
-                className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-[#2563EB] px-3 lg:px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB]"
-              >
-                <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span className="hidden lg:inline">Download schema.sql</span>
-                <span className="lg:hidden">schema.sql</span>
-              </button>
+            <div className="hidden md:flex items-center shrink-0">
               <button
                 type="button"
                 onClick={onLockOrganizer}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-red-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-red-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600 whitespace-nowrap shrink-0"
                 title="Logout"
               >
                 <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -191,16 +174,8 @@ export const TopNav: React.FC<TopNavProps> = ({
                 <div className="mt-3 flex flex-col gap-2 border-t border-slate-100 pt-3">
                   <button
                     type="button"
-                    onClick={handleMobileDownload}
-                    className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700"
-                  >
-                    <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span>Download schema.sql</span>
-                  </button>
-                  <button
-                    type="button"
                     onClick={handleMobileLogout}
-                    className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900"
+                    className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-red-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600"
                   >
                     <LogOut className="h-4 w-4 shrink-0" aria-hidden="true" />
                     <span>Logout</span>
@@ -230,7 +205,7 @@ export const TopNav: React.FC<TopNavProps> = ({
       <nav
         aria-label="Mobile Navigation"
         className={`fixed bottom-0 left-0 right-0 z-30 grid h-14 border-t border-slate-200 bg-white/95 backdrop-blur-md md:hidden ${
-          isOrganizerUnlocked ? 'grid-cols-4' : 'grid-cols-2'
+          isOrganizerUnlocked ? 'grid-cols-3' : 'grid-cols-2'
         }`}
       >
         {visibleItems.map((item) => {

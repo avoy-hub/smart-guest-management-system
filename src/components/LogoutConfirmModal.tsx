@@ -60,8 +60,8 @@ export const LogoutConfirmModal: React.FC<LogoutConfirmModalProps> = ({
         </div>
 
         <p className="mt-4 text-xs leading-relaxed text-slate-600">
-          Are you sure you want to log out of admin mode? Schema &amp; Admin tools will be hidden
-          until you sign in again.
+          Are you sure you want to log out of admin mode? Admin tools will be hidden until you sign
+          in again.
         </p>
 
         <div className="mt-5 flex items-center gap-2">

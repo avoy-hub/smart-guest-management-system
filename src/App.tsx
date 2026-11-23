@@ -11,11 +11,9 @@ import { GuestLookupView } from './components/GuestLookupView';
 import { LogoutConfirmModal } from './components/LogoutConfirmModal';
 import { PinLoginModal } from './components/PinLoginModal';
 import { ScheduleMealsView } from './components/ScheduleMealsView';
-import { SchemaViewerView } from './components/SchemaViewerView';
 import { ActiveTab, TopNav } from './components/TopNav';
 import { WelcomeIntroScreen } from './components/WelcomeIntroScreen';
 import { useRelationalDatabase } from './db/relationalEngine';
-import { COMPLETE_SCHEMA_SQL } from './db/schemaSqlText';
 
 export default function App() {
   const [showIntro, setShowIntro] = useState(true);
@@ -59,18 +57,6 @@ export default function App() {
     deleteEvent,
   } = useRelationalDatabase();
 
-  const handleDownloadSchema = () => {
-    const blob = new Blob([COMPLETE_SCHEMA_SQL], { type: 'application/sql;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'schema.sql';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  };
-
   const handleLockOrganizer = () => {
     setShowLogoutConfirm(true);
   };
@@ -78,7 +64,7 @@ export default function App() {
   const handleConfirmLogout = () => {
     setShowLogoutConfirm(false);
     setIsOrganizerUnlocked(false);
-    if (activeTab === 'schema' || activeTab === 'admin') {
+    if (activeTab === 'admin') {
       setActiveTab('lookup');
     }
     setShowLogoutNotice(true);
@@ -100,7 +86,6 @@ export default function App() {
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         isOrganizerUnlocked={isOrganizerUnlocked}
-        onDownloadSchema={handleDownloadSchema}
         onLockOrganizer={handleLockOrganizer}
       />
 
@@ -115,10 +100,6 @@ export default function App() {
         )}
 
         {activeTab === 'schedule' && <ScheduleMealsView db={db} />}
-
-        {activeTab === 'schema' && isOrganizerUnlocked && (
-          <SchemaViewerView db={db} onDownloadSchema={handleDownloadSchema} />
-        )}
 
         {activeTab === 'admin' && isOrganizerUnlocked && (
           <AdminPanelView
@@ -163,13 +144,6 @@ export default function App() {
               </button>
             ) : (
               <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('schema')}
-                  className="hover:text-slate-900 hover:underline"
-                >
-                  Schema &amp; SQL
-                </button>
                 <button
                   type="button"
                   onClick={() => setActiveTab('admin')}
