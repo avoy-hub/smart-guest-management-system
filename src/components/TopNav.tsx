@@ -1,14 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { CalendarDays, LogOut, Menu, Search, ShieldCheck, X } from 'lucide-react';
+import { ArrowLeft, CalendarDays, LogOut, Menu, Search, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 
-export type ActiveTab = 'lookup' | 'schedule' | 'admin';
+export type ActiveTab = 'lookup' | 'schedule';
 
 interface TopNavProps {
   activeTab: ActiveTab;
   onSelectTab: (tab: ActiveTab) => void;
-  isOrganizerUnlocked: boolean;
-  onLockOrganizer: () => void;
+  onBack: () => void;
+  onLogout: () => void;
 }
 
 interface NavItem {
@@ -16,26 +16,20 @@ interface NavItem {
   label: string;
   mobileLabel: string;
   icon: React.ComponentType<{ className?: string }>;
-  organizerOnly?: boolean;
 }
 
-const ALL_NAV_ITEMS: NavItem[] = [
+const NAV_ITEMS: NavItem[] = [
   { id: 'lookup', label: 'Guest Lookup', mobileLabel: 'Lookup', icon: Search },
   { id: 'schedule', label: 'Meals & Events', mobileLabel: 'Venue', icon: CalendarDays },
-  { id: 'admin', label: 'Admin Panel', mobileLabel: 'Admin', icon: ShieldCheck, organizerOnly: true },
 ];
 
 export const TopNav: React.FC<TopNavProps> = ({
   activeTab,
   onSelectTab,
-  isOrganizerUnlocked,
-  onLockOrganizer,
+  onBack,
+  onLogout,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-
-  const visibleItems = ALL_NAV_ITEMS.filter(
-    (item) => !item.organizerOnly || isOrganizerUnlocked
-  );
 
   useEffect(() => {
     if (!mobileMenuOpen) return;
@@ -53,9 +47,14 @@ export const TopNav: React.FC<TopNavProps> = ({
     setMobileMenuOpen(false);
   };
 
+  const handleMobileBack = () => {
+    setMobileMenuOpen(false);
+    onBack();
+  };
+
   const handleMobileLogout = () => {
     setMobileMenuOpen(false);
-    onLockOrganizer();
+    onLogout();
   };
 
   return (
@@ -77,7 +76,7 @@ export const TopNav: React.FC<TopNavProps> = ({
 
           {/* Zone 2: Concise single-line navigation links (Desktop & Tablet md+) */}
           <nav aria-label="Primary" className="hidden md:flex items-center gap-3.5 lg:gap-7">
-            {visibleItems.map((item) => {
+            {NAV_ITEMS.map((item) => {
               const isActive = activeTab === item.id;
               return (
                 <button
@@ -102,22 +101,27 @@ export const TopNav: React.FC<TopNavProps> = ({
             })}
           </nav>
 
-          {/* Zone 3 (Desktop md+): Revealed only after Admin unlock */}
-          {isOrganizerUnlocked ? (
-            <div className="hidden md:flex items-center shrink-0">
-              <button
-                type="button"
-                onClick={onLockOrganizer}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-red-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-red-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600 whitespace-nowrap shrink-0"
-                title="Logout"
-              >
-                <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>Logout</span>
-              </button>
-            </div>
-          ) : (
-            <div className="hidden md:block shrink-0" aria-hidden="true" />
-          )}
+          {/* Zone 3 (Desktop md+): Back & Logout actions */}
+          <div className="hidden md:flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB] whitespace-nowrap shrink-0"
+              title="Back to start screen"
+            >
+              <ArrowLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Back</span>
+            </button>
+            <button
+              type="button"
+              onClick={onLogout}
+              className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-lg bg-red-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-red-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600 whitespace-nowrap shrink-0"
+              title="Logout"
+            >
+              <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Logout</span>
+            </button>
+          </div>
 
           {/* Mobile Hamburger Menu Toggle (< md) */}
           <button
@@ -149,7 +153,7 @@ export const TopNav: React.FC<TopNavProps> = ({
               className="absolute inset-x-0 top-full z-40 border-b border-slate-200 bg-white px-4 py-3 shadow-lg md:hidden"
             >
               <div className="flex flex-col gap-1">
-                {visibleItems.map((item) => {
+                {NAV_ITEMS.map((item) => {
                   const Icon = item.icon;
                   const isActive = activeTab === item.id;
                   return (
@@ -170,18 +174,24 @@ export const TopNav: React.FC<TopNavProps> = ({
                 })}
               </div>
 
-              {isOrganizerUnlocked && (
-                <div className="mt-3 flex flex-col gap-2 border-t border-slate-100 pt-3">
-                  <button
-                    type="button"
-                    onClick={handleMobileLogout}
-                    className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-red-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600"
-                  >
-                    <LogOut className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span>Logout</span>
-                  </button>
-                </div>
-              )}
+              <div className="mt-3 grid grid-cols-2 gap-2 border-t border-slate-100 pt-3">
+                <button
+                  type="button"
+                  onClick={handleMobileBack}
+                  className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50"
+                >
+                  <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>Back</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleMobileLogout}
+                  className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-red-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600"
+                >
+                  <LogOut className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>Logout</span>
+                </button>
+              </div>
             </motion.nav>
           )}
         </AnimatePresence>
@@ -201,14 +211,12 @@ export const TopNav: React.FC<TopNavProps> = ({
         )}
       </AnimatePresence>
 
-      {/* Mobile Bottom Tab Bar (Thumb Zone, within 15% sticky height cap) */}
+      {/* Mobile Bottom Tab Bar */}
       <nav
         aria-label="Mobile Navigation"
-        className={`fixed bottom-0 left-0 right-0 z-30 grid h-14 border-t border-slate-200 bg-white/95 backdrop-blur-md md:hidden ${
-          isOrganizerUnlocked ? 'grid-cols-3' : 'grid-cols-2'
-        }`}
+        className="fixed bottom-0 left-0 right-0 z-30 grid h-14 grid-cols-2 border-t border-slate-200 bg-white/95 backdrop-blur-md md:hidden"
       >
-        {visibleItems.map((item) => {
+        {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const isActive = activeTab === item.id;
           return (

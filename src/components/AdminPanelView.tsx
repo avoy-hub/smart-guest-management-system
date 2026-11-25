@@ -2,12 +2,12 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowLeft,
   CheckCircle2,
-  KeyRound,
-  Lock,
+  Loader2,
+  LogOut,
   Pencil,
   Plus,
-  RotateCcw,
   Trash2,
   X,
 } from 'lucide-react';
@@ -24,17 +24,28 @@ import {
   MealType,
   University,
 } from '../db/types';
+import {
+  fetchUniversityCampusImage,
+  generateCampusIllustrationDataUrl,
+  isSafeImageUrl,
+  resolveUniversityDisplayImage,
+} from '../utils/universityImageFetcher';
 
 type AdminTableTab = 'universities' | 'guests' | 'accommodation' | 'meals' | 'events';
 
 interface AdminPanelViewProps {
   db: DatabaseState;
-  isUnlocked: boolean;
-  onUnlock: () => void;
+  isLoading?: boolean;
+  dbError?: string | null;
+  onBack?: () => void;
   onLock: () => void;
-  onResetToDemo: () => Promise<DbActionResult>;
   onClearAllData: () => Promise<DbActionResult>;
-  createUniversity: (p: Omit<University, 'uni_id'>) => Promise<DbActionResult<University>>;
+  createUniversity: (p: {
+    uni_name: string;
+    short_code?: string;
+    imageUrl?: string;
+    isCustomImage?: boolean;
+  }) => Promise<DbActionResult<University>>;
   updateUniversity: (p: University) => Promise<DbActionResult<University>>;
   deleteUniversity: (id: number, cascade?: boolean) => Promise<DbActionResult>;
   createGuestTeam: (p: Omit<GuestTeam, 'guest_id'>) => Promise<DbActionResult<GuestTeam>>;
@@ -51,14 +62,12 @@ interface AdminPanelViewProps {
   deleteEvent: (id: number) => Promise<DbActionResult>;
 }
 
-const ADMIN_PIN = 'bolbona';
-
 export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   db,
-  isUnlocked,
-  onUnlock,
+  isLoading = false,
+  dbError = null,
+  onBack,
   onLock,
-  onResetToDemo,
   onClearAllData,
   createUniversity,
   updateUniversity,
@@ -76,17 +85,21 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   updateEvent,
   deleteEvent,
 }) => {
-  const [pinInput, setPinInput] = useState('');
-  const [pinError, setPinError] = useState('');
   const [activeTable, setActiveTable] = useState<AdminTableTab>('universities');
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-  const [confirmReset, setConfirmReset] = useState(false);
   const [showClearAllModal, setShowClearAllModal] = useState(false);
   const [isClearingAll, setIsClearingAll] = useState(false);
   const [pendingUniDelete, setPendingUniDelete] = useState<{
     uni: University;
     teamCount: number;
     accCount: number;
+  } | null>(null);
+  const [pendingRowDelete, setPendingRowDelete] = useState<{
+    rowKey: string;
+    recordSummary: string;
+    extraWarning?: string;
+    action: () => Promise<DbActionResult>;
+    successMsg: string;
   } | null>(null);
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
 
@@ -97,6 +110,8 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const [editingUniId, setEditingUniId] = useState<number | null>(null);
   const [uniName, setUniName] = useState('');
   const [shortCode, setShortCode] = useState('');
+  const [customPhotoUrl, setCustomPhotoUrl] = useState('');
+  const [isSavingUni, setIsSavingUni] = useState(false);
 
   // GuestTeam Form
   const [editingGuestId, setEditingGuestId] = useState<number | null>(null);
@@ -153,21 +168,11 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const closeForm = () => {
     setShowForm(false);
     setEditingUniId(null);
+    setCustomPhotoUrl('');
     setEditingGuestId(null);
     setEditingAccId(null);
     setEditingMealId(null);
     setEditingEventId(null);
-  };
-
-  const handlePinSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (pinInput.trim() === ADMIN_PIN) {
-      setPinError('');
-      setPinInput('');
-      onUnlock();
-    } else {
-      setPinError('Incorrect PIN or password. Please try again.');
-    }
   };
 
   const handleActionResult = async (
@@ -183,15 +188,13 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     }
   };
 
-  const handleRowDelete = async (
-    rowKey: string,
-    action: () => Promise<DbActionResult>,
-    successMsg: string
-  ) => {
-    if (deletingKey) return;
+  const handleConfirmRowDelete = async () => {
+    if (!pendingRowDelete || deletingKey) return;
+    const { rowKey, action, successMsg } = pendingRowDelete;
     setDeletingKey(rowKey);
     try {
       await handleActionResult(action(), successMsg);
+      setPendingRowDelete(null);
     } finally {
       setDeletingKey(null);
     }
@@ -249,64 +252,6 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     }
   };
 
-  // --- PIN Gate Screen ---
-  if (!isUnlocked) {
-    return (
-      <div className="mx-auto max-w-md py-8 sm:py-12">
-        <div className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8">
-          <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-slate-900 text-white">
-            <Lock className="h-5 w-5" aria-hidden="true" />
-          </div>
-          <h1 className="font-display mt-4 text-xl font-bold text-slate-900">
-            Organizer Admin Panel
-          </h1>
-          <p className="mt-1.5 text-sm text-slate-600">
-            Enter the organizer PIN or password to manage Universities, Teams, Gender-Segregated
-            Accommodations, Meals, and Event Schedules.
-          </p>
-
-          <form onSubmit={handlePinSubmit} className="mt-6 space-y-4">
-            <div>
-              <label htmlFor="admin-pin" className="block text-xs font-medium text-slate-700">
-                Organizer PIN / Password
-              </label>
-              <input
-                id="admin-pin"
-                type="password"
-                maxLength={32}
-                value={pinInput}
-                onChange={(e) => {
-                  setPinInput(e.target.value);
-                  if (pinError) setPinError('');
-                }}
-                placeholder="Enter PIN or password"
-                className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-base tracking-widest text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20"
-              />
-            </div>
-
-            {pinError && (
-              <div
-                role="alert"
-                className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs text-rose-800"
-              >
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
-                <span>{pinError}</span>
-              </div>
-            )}
-
-            <button
-              type="submit"
-              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800"
-            >
-              <KeyRound className="h-4 w-4" aria-hidden="true" />
-              <span>Unlock Database Console</span>
-            </button>
-          </form>
-        </div>
-      </div>
-    );
-  }
-
   // --- Open Create / Edit Helpers ---
   const openCreateForm = () => {
     setFeedback(null);
@@ -314,6 +259,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       setEditingUniId(null);
       setUniName('');
       setShortCode('');
+      setCustomPhotoUrl('');
     } else if (activeTable === 'guests') {
       setEditingGuestId(null);
       setGuestUniId('');
@@ -356,6 +302,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     setEditingUniId(u.uni_id);
     setUniName(u.uni_name);
     setShortCode(u.short_code);
+    setCustomPhotoUrl(u.imageUrl ?? '');
     setShowForm(true);
   };
 
@@ -442,50 +389,6 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {confirmReset ? (
-            <div className="flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5">
-              <span className="text-xs font-medium text-amber-900">Restore 4-Uni seed?</span>
-              <button
-                type="button"
-                onClick={async () => {
-                  const res = await onResetToDemo();
-                  setConfirmReset(false);
-                  if (res.ok) {
-                    closeForm();
-                    setFeedback({
-                      type: 'ok',
-                      text: 'Database reset to initial 4-university PostgreSQL seed state in Firebase.',
-                    });
-                  } else {
-                    setFeedback({
-                      type: 'err',
-                      text: res.error ?? 'Failed to reset Firebase demo data.',
-                    });
-                  }
-                }}
-                className="min-h-[32px] rounded bg-amber-900 px-2.5 py-1 text-xs font-semibold text-white hover:bg-amber-800"
-              >
-                Confirm
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmReset(false)}
-                className="min-h-[32px] rounded border border-amber-300 bg-white px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100"
-              >
-                Cancel
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setConfirmReset(true)}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-            >
-              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Reset Demo Data</span>
-            </button>
-          )}
-
           <button
             type="button"
             onClick={() => setShowClearAllModal(true)}
@@ -495,12 +398,23 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             <span>Clear All Event Data</span>
           </button>
 
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 whitespace-nowrap"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Back</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onLock}
             className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-red-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-red-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600 whitespace-nowrap"
           >
-            <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Logout</span>
           </button>
         </div>
@@ -541,6 +455,26 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           <span>Add New Record</span>
         </button>
       </div>
+
+      {isLoading && (
+        <div
+          role="status"
+          className="flex items-center gap-2.5 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-xs font-medium text-blue-900"
+        >
+          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#2563EB]" aria-hidden="true" />
+          <span>Loading live records from Firebase Realtime Database...</span>
+        </div>
+      )}
+
+      {dbError && !feedback && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-900"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" aria-hidden="true" />
+          <span>{dbError}</span>
+        </div>
+      )}
 
       {/* Feedback Banner */}
       {feedback && (
@@ -600,61 +534,136 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           {/* Universities Form */}
           {activeTable === 'universities' && (
             <form
-              onSubmit={(e) => {
+              onSubmit={async (e) => {
                 e.preventDefault();
-                if (editingUniId !== null) {
-                  handleActionResult(
-                    updateUniversity({
-                      uni_id: editingUniId,
-                      uni_name: uniName,
-                      short_code: shortCode,
-                    }),
-                    `UPDATE Universities SET uni_name='${uniName.trim()}', short_code='${shortCode.trim().toUpperCase()}' WHERE uni_id=${editingUniId};`
-                  );
-                } else {
-                  handleActionResult(
-                    createUniversity({ uni_name: uniName, short_code: shortCode }),
-                    `INSERT INTO Universities (uni_name, short_code) VALUES ('${uniName.trim()}', '${shortCode.trim().toUpperCase()}');`
-                  );
+                if (isSavingUni) return;
+                const trimmedName = uniName.trim();
+                const trimmedCustomPhoto = customPhotoUrl.trim();
+                if (!trimmedName) {
+                  setFeedback({
+                    type: 'err',
+                    text: 'Please enter a University Name.',
+                  });
+                  return;
+                }
+                if (trimmedCustomPhoto && !isSafeImageUrl(trimmedCustomPhoto)) {
+                  setFeedback({
+                    type: 'err',
+                    text: 'Please enter a valid https:// (or /assets/) URL for Custom Real Photo URL.',
+                  });
+                  return;
+                }
+                setIsSavingUni(true);
+                try {
+                  const hasCustomPhoto = Boolean(trimmedCustomPhoto);
+                  const resolvedImageUrl = hasCustomPhoto
+                    ? trimmedCustomPhoto
+                    : await fetchUniversityCampusImage(trimmedName);
+
+                  if (editingUniId !== null) {
+                    await handleActionResult(
+                      updateUniversity({
+                        uni_id: editingUniId,
+                        uni_name: trimmedName,
+                        short_code: shortCode,
+                        imageUrl: resolvedImageUrl ?? '',
+                        isCustomImage: hasCustomPhoto,
+                      }),
+                      `UPDATE Universities SET uni_name='${trimmedName}'${
+                        resolvedImageUrl ? `, image_url='${resolvedImageUrl}'` : ''
+                      } WHERE uni_id=${editingUniId};`
+                    );
+                  } else {
+                    await handleActionResult(
+                      createUniversity({
+                        uni_name: trimmedName,
+                        ...(resolvedImageUrl ? { imageUrl: resolvedImageUrl } : {}),
+                        isCustomImage: hasCustomPhoto,
+                      }),
+                      `INSERT INTO Universities (uni_name${
+                        resolvedImageUrl ? ', image_url' : ''
+                      }) VALUES ('${trimmedName}'${
+                        resolvedImageUrl ? `, '${resolvedImageUrl}'` : ''
+                      });`
+                    );
+                  }
+                } finally {
+                  setIsSavingUni(false);
                 }
               }}
-              className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3"
+              className="mt-4 space-y-4"
             >
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-slate-700">
-                  University Full Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={uniName}
-                  onChange={(e) => setUniName(e.target.value)}
-                  placeholder="e.g. Khulna University of Engineering & Technology"
-                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-700 focus:outline-none"
-                />
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                <div>
+                  <label htmlFor="admin-uni-name" className="block text-xs font-medium text-slate-700">
+                    University Name
+                  </label>
+                  <input
+                    id="admin-uni-name"
+                    type="text"
+                    required
+                    disabled={isSavingUni}
+                    value={uniName}
+                    onChange={(e) => setUniName(e.target.value)}
+                    placeholder="e.g. Khulna University of Engineering and Technology"
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 disabled:bg-slate-50"
+                  />
+                  <p className="mt-1.5 text-[11px] text-slate-500">
+                    Automatically searches Wikimedia Commons for a real campus photograph and saves
+                    it to Firebase in real time.
+                  </p>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="admin-uni-custom-photo"
+                    className="block text-xs font-medium text-slate-700"
+                  >
+                    Custom Real Photo URL{' '}
+                    <span className="font-normal text-slate-400">(Optional)</span>
+                  </label>
+                  <input
+                    id="admin-uni-custom-photo"
+                    type="text"
+                    inputMode="url"
+                    disabled={isSavingUni}
+                    value={customPhotoUrl}
+                    onChange={(e) => setCustomPhotoUrl(e.target.value)}
+                    placeholder="https://upload.wikimedia.org/wikipedia/commons/... (leave blank to auto-fetch)"
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 disabled:bg-slate-50"
+                  />
+                  <p className="mt-1.5 text-[11px] text-slate-500">
+                    Paste a direct real campus photo URL here to override automatic search.
+                  </p>
+                </div>
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700">Short Code</label>
-                <input
-                  type="text"
-                  required
-                  value={shortCode}
-                  onChange={(e) => setShortCode(e.target.value)}
-                  placeholder="e.g. KUET"
-                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm uppercase focus:border-teal-700 focus:outline-none"
-                />
-              </div>
-              <div className="flex items-center gap-2 sm:col-span-3">
+
+              <div className="flex items-center gap-2">
                 <button
                   type="submit"
-                  className="min-h-[42px] rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                  disabled={isSavingUni}
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-70"
                 >
-                  {editingUniId !== null ? 'Save Changes' : 'Insert University'}
+                  {isSavingUni && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                  <span>
+                    {isSavingUni
+                      ? customPhotoUrl.trim()
+                        ? editingUniId !== null
+                          ? 'Saving Changes...'
+                          : 'Adding University...'
+                        : editingUniId !== null
+                          ? 'Fetching Real Photo & Updating...'
+                          : 'Fetching Real Photo & Adding...'
+                      : editingUniId !== null
+                        ? 'Save Changes'
+                        : 'Add University'}
+                  </span>
                 </button>
                 <button
                   type="button"
+                  disabled={isSavingUni}
                   onClick={closeForm}
-                  className="min-h-[42px] rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="min-h-[42px] rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                 >
                   Cancel
                 </button>
@@ -1279,7 +1288,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
                   <th className="px-4 py-3 font-mono font-semibold">uni_id (PK)</th>
                   <th className="px-4 py-3 font-mono font-semibold">short_code</th>
-                  <th className="px-4 py-3 font-mono font-semibold">uni_name</th>
+                  <th className="px-4 py-3 font-mono font-semibold">uni_name &amp; campus photo</th>
                   <th className="px-4 py-3 text-right font-semibold">Actions</th>
                 </tr>
               </thead>
@@ -1297,7 +1306,31 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                       <td className="px-4 py-3 font-mono font-semibold text-teal-800">
                         {u.short_code}
                       </td>
-                      <td className="px-4 py-3 font-medium text-slate-900">{u.uni_name}</td>
+                      <td className="px-4 py-3 font-medium text-slate-900">
+                        <div className="flex items-center gap-3">
+                          <img
+                            key={u.imageUrl ?? 'artwork'}
+                            src={resolveUniversityDisplayImage(
+                              u.uni_name,
+                              u.imageUrl,
+                              u.short_code
+                            )}
+                            alt={`${u.uni_name} campus`}
+                            referrerPolicy="no-referrer"
+                            onError={(e) => {
+                              if (!e.currentTarget.dataset.fallbackApplied) {
+                                e.currentTarget.dataset.fallbackApplied = '1';
+                                e.currentTarget.src = generateCampusIllustrationDataUrl(
+                                  u.uni_name,
+                                  u.short_code
+                                );
+                              }
+                            }}
+                            className="h-8 w-12 shrink-0 rounded-md border border-slate-200 object-cover bg-slate-100"
+                          />
+                          <span>{u.uni_name}</span>
+                        </div>
+                      </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
                           <button
@@ -1372,13 +1405,21 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                           <button
                             type="button"
                             disabled={deletingKey === `guest-${g.guest_id}`}
-                            onClick={() =>
-                              handleRowDelete(
-                                `guest-${g.guest_id}`,
-                                () => deleteGuestTeam(g.guest_id),
-                                `DELETE FROM Guests_Teams WHERE guest_id=${g.guest_id};`
-                              )
-                            }
+                            onClick={() => {
+                              const overrideAccCount = db.accommodations.filter(
+                                (a) => a.guest_id === g.guest_id
+                              ).length;
+                              setPendingRowDelete({
+                                rowKey: `guest-${g.guest_id}`,
+                                recordSummary: `Team "${g.team_name}" (${getUniCode(g.uni_id)})`,
+                                extraWarning:
+                                  overrideAccCount > 0
+                                    ? `This will also remove ${overrideAccCount} team-specific accommodation override record(s).`
+                                    : undefined,
+                                action: () => deleteGuestTeam(g.guest_id),
+                                successMsg: `DELETE FROM Guests_Teams WHERE guest_id=${g.guest_id};`,
+                              });
+                            }}
                             className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-rose-600 hover:bg-rose-50 disabled:opacity-40"
                             aria-label={`Delete ${g.team_name}`}
                           >
@@ -1464,11 +1505,12 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                             type="button"
                             disabled={deletingKey === `acc-${a.acc_id}`}
                             onClick={() =>
-                              handleRowDelete(
-                                `acc-${a.acc_id}`,
-                                () => deleteAccommodation(a.acc_id),
-                                `DELETE FROM Accommodation WHERE acc_id=${a.acc_id};`
-                              )
+                              setPendingRowDelete({
+                                rowKey: `acc-${a.acc_id}`,
+                                recordSummary: `${getUniCode(a.uni_id)} · ${a.role} · ${a.gender} Wing (${a.rest_room} / ${a.night_room})`,
+                                action: () => deleteAccommodation(a.acc_id),
+                                successMsg: `DELETE FROM Accommodation WHERE acc_id=${a.acc_id};`,
+                              })
                             }
                             className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-rose-600 hover:bg-rose-50 disabled:opacity-40"
                             aria-label={`Delete accommodation ${a.acc_id}`}
@@ -1525,11 +1567,12 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                             type="button"
                             disabled={deletingKey === `meal-${m.meal_id}`}
                             onClick={() =>
-                              handleRowDelete(
-                                `meal-${m.meal_id}`,
-                                () => deleteMeal(m.meal_id),
-                                `DELETE FROM Meals WHERE meal_id=${m.meal_id};`
-                              )
+                              setPendingRowDelete({
+                                rowKey: `meal-${m.meal_id}`,
+                                recordSummary: `${m.meal_type} (${m.meal_time}) · ${m.building_name}`,
+                                action: () => deleteMeal(m.meal_id),
+                                successMsg: `DELETE FROM Meals WHERE meal_id=${m.meal_id};`,
+                              })
                             }
                             className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-rose-600 hover:bg-rose-50 disabled:opacity-40"
                             aria-label={`Delete ${m.meal_type}`}
@@ -1592,11 +1635,12 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                             type="button"
                             disabled={deletingKey === `event-${ev.event_id}`}
                             onClick={() =>
-                              handleRowDelete(
-                                `event-${ev.event_id}`,
-                                () => deleteEvent(ev.event_id),
-                                `DELETE FROM Events_Schedule WHERE event_id=${ev.event_id};`
-                              )
+                              setPendingRowDelete({
+                                rowKey: `event-${ev.event_id}`,
+                                recordSummary: `${ev.event_title} (${ev.event_type} · ${ev.start_time})`,
+                                action: () => deleteEvent(ev.event_id),
+                                successMsg: `DELETE FROM Events_Schedule WHERE event_id=${ev.event_id};`,
+                              })
                             }
                             className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-rose-600 hover:bg-rose-50 disabled:opacity-40"
                             aria-label={`Delete ${ev.event_title}`}
@@ -1614,11 +1658,11 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         </div>
       </div>
 
-      {/* University Cascade Delete Confirmation Modal */}
+      {/* University Delete Confirmation Modal */}
       {pendingUniDelete && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
-          onClick={() => setPendingUniDelete(null)}
+          onClick={() => !deletingKey && setPendingUniDelete(null)}
           role="dialog"
           aria-modal="true"
           aria-labelledby="uni-delete-modal-title"
@@ -1636,12 +1680,14 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   id="uni-delete-modal-title"
                   className="font-display text-base font-bold text-slate-900"
                 >
-                  Delete {pendingUniDelete.uni.short_code}?
+                  Are you sure you want to delete this?
                 </h2>
                 <p className="mt-1 text-xs leading-relaxed text-slate-600">
                   {pendingUniDelete.teamCount > 0 || pendingUniDelete.accCount > 0 ? (
                     <>
-                      <strong className="text-slate-900">{pendingUniDelete.uni.uni_name}</strong>{' '}
+                      <strong className="text-slate-900">
+                        {pendingUniDelete.uni.uni_name} ({pendingUniDelete.uni.short_code})
+                      </strong>{' '}
                       currently has{' '}
                       <strong className="text-rose-700">
                         {pendingUniDelete.teamCount} linked team(s)
@@ -1650,13 +1696,15 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                       <strong className="text-rose-700">
                         {pendingUniDelete.accCount} accommodation record(s)
                       </strong>
-                      . Confirming will cascade-delete the university along with all its linked
-                      teams and rooms from Firebase.
+                      . Confirming will delete this university and its linked records from Firebase.
                     </>
                   ) : (
                     <>
-                      Remove <strong className="text-slate-900">{pendingUniDelete.uni.uni_name}</strong>{' '}
-                      from the database? This cannot be undone.
+                      This will permanently remove{' '}
+                      <strong className="text-slate-900">
+                        {pendingUniDelete.uni.uni_name} ({pendingUniDelete.uni.short_code})
+                      </strong>{' '}
+                      from Firebase Realtime Database.
                     </>
                   )}
                 </p>
@@ -1666,20 +1714,77 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
               <button
                 type="button"
+                disabled={deletingKey === `uni-${pendingUniDelete.uni.uni_id}`}
                 onClick={() => setPendingUniDelete(null)}
-                className="min-h-[40px] rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                className="min-h-[40px] rounded-lg border border-slate-200 px-5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
               >
-                Cancel
+                No
               </button>
               <button
                 type="button"
                 disabled={deletingKey === `uni-${pendingUniDelete.uni.uni_id}`}
                 onClick={handleConfirmUniversityDelete}
-                className="min-h-[40px] rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                className="min-h-[40px] rounded-lg bg-rose-600 px-5 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
               >
-                {pendingUniDelete.teamCount > 0 || pendingUniDelete.accCount > 0
-                  ? 'Cascade Delete University & Linked Data'
-                  : 'Delete University'}
+                {deletingKey === `uni-${pendingUniDelete.uni.uni_id}` ? 'Deleting...' : 'Yes'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Row Delete Confirmation Modal (Guests_Teams, Accommodation, Meals, Events_Schedule) */}
+      {pendingRowDelete && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+          onClick={() => !deletingKey && setPendingRowDelete(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="row-delete-modal-title"
+        >
+          <div
+            className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-rose-100 text-rose-600">
+                <AlertTriangle className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <div className="flex-1">
+                <h2
+                  id="row-delete-modal-title"
+                  className="font-display text-base font-bold text-slate-900"
+                >
+                  Are you sure you want to delete this?
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                  Selected record:{' '}
+                  <strong className="text-slate-900">{pendingRowDelete.recordSummary}</strong>.
+                  {pendingRowDelete.extraWarning ? (
+                    <span className="mt-1 block text-rose-700">{pendingRowDelete.extraWarning}</span>
+                  ) : (
+                    ' This action cannot be undone.'
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={deletingKey === pendingRowDelete.rowKey}
+                onClick={() => setPendingRowDelete(null)}
+                className="min-h-[40px] rounded-lg border border-slate-200 px-5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                No
+              </button>
+              <button
+                type="button"
+                disabled={deletingKey === pendingRowDelete.rowKey}
+                onClick={handleConfirmRowDelete}
+                className="min-h-[40px] rounded-lg bg-rose-600 px-5 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                {deletingKey === pendingRowDelete.rowKey ? 'Deleting...' : 'Yes'}
               </button>
             </div>
           </div>
@@ -1708,7 +1813,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   id="clear-all-modal-title"
                   className="font-display text-base font-bold text-slate-900"
                 >
-                  Clear All Event Data?
+                  Are you sure you want to delete all event data?
                 </h2>
                 <p className="mt-1 text-xs leading-relaxed text-slate-600">
                   This will remove all records from{' '}
@@ -1727,17 +1832,17 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 type="button"
                 disabled={isClearingAll}
                 onClick={() => setShowClearAllModal(false)}
-                className="min-h-[40px] rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                className="min-h-[40px] rounded-lg border border-slate-200 px-5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
               >
-                Cancel
+                No
               </button>
               <button
                 type="button"
                 disabled={isClearingAll}
                 onClick={handleConfirmClearAll}
-                className="min-h-[40px] rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                className="min-h-[40px] rounded-lg bg-rose-600 px-5 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
               >
-                {isClearingAll ? 'Clearing...' : 'Yes, Clear Everything'}
+                {isClearingAll ? 'Deleting...' : 'Yes'}
               </button>
             </div>
           </div>

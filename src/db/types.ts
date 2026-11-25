@@ -7,6 +7,8 @@ export interface University {
   uni_id: number;
   uni_name: string;
   short_code: string;
+  imageUrl?: string;
+  isCustomImage?: boolean;
 }
 
 export interface GuestTeam {

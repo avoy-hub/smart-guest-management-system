@@ -29,25 +29,16 @@ export const ScheduleMealsView: React.FC<ScheduleMealsViewProps> = ({ db }) => {
 
   return (
     <div className="space-y-8">
-      {/* Campus Banner Header */}
-      <div className="relative overflow-hidden rounded-2xl bg-slate-900 p-6 text-white shadow-sm sm:p-8">
-        <img
-          src="/assets/aistudio/WhatsApp_Image_2026-11-21_at_2.56.23_AM_98ade804.jpeg"
-          alt="BAUST campus academic building and courtyard"
-          className="absolute inset-0 h-full w-full object-cover object-[50%_35%]"
-        />
-        <div
-          aria-hidden="true"
-          className="absolute inset-0 bg-gradient-to-r from-slate-950/75 via-slate-900/55 to-slate-950/35"
-        />
-        <div className="relative z-10">
-          <p className="inline-flex items-center rounded-md border border-white/25 bg-slate-950/45 px-2.5 py-1 text-xs font-semibold text-white backdrop-blur-xs">
+      {/* Solid Blue Header Banner */}
+      <div className="rounded-2xl bg-[#2563EB] p-6 text-white shadow-sm sm:p-8">
+        <div>
+          <p className="inline-flex items-center rounded-md border border-white/25 bg-white/15 px-2.5 py-1 text-xs font-semibold text-white">
             Campus Schedule &amp; Venues
           </p>
-          <h1 className="font-display mt-3 text-2xl font-bold tracking-tight text-white drop-shadow-xs sm:text-3xl">
+          <h1 className="font-display mt-3 text-2xl font-bold tracking-tight text-white sm:text-3xl">
             Today&apos;s Meals &amp; Event Schedule
           </h1>
-          <p className="mt-1.5 max-w-2xl text-sm text-slate-100 drop-shadow-xs">
+          <p className="mt-1.5 max-w-2xl text-sm text-blue-50">
             Everyone shares the same central dining halls and event venues throughout the day.
           </p>
         </div>

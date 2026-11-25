@@ -45,7 +45,7 @@ export const LogoutConfirmModal: React.FC<LogoutConfirmModalProps> = ({
                 Confirm Logout
               </h2>
               <p className="text-xs text-slate-500">
-                Return to public guest view
+                End your current session
               </p>
             </div>
           </div>
@@ -60,8 +60,7 @@ export const LogoutConfirmModal: React.FC<LogoutConfirmModalProps> = ({
         </div>
 
         <p className="mt-4 text-xs leading-relaxed text-slate-600">
-          Are you sure you want to log out of admin mode? Admin tools will be hidden until you sign
-          in again.
+          Are you sure you want to log out? You will be returned to the SMART GUEST login screen.
         </p>
 
         <div className="mt-5 flex items-center gap-2">

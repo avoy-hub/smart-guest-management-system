@@ -3,23 +3,96 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, Lock, LogOut, X } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
+import { useEffect, useState } from 'react';
+import { ShieldCheck } from 'lucide-react';
+import { AdminLoginModal } from './components/AdminLoginModal';
 import { AdminPanelView } from './components/AdminPanelView';
 import { GuestLookupView } from './components/GuestLookupView';
+import { LoginGateScreen, LoginGateSubmitPayload } from './components/LoginGateScreen';
 import { LogoutConfirmModal } from './components/LogoutConfirmModal';
-import { PinLoginModal } from './components/PinLoginModal';
 import { ScheduleMealsView } from './components/ScheduleMealsView';
 import { ActiveTab, TopNav } from './components/TopNav';
-import { WelcomeIntroScreen } from './components/WelcomeIntroScreen';
+import { findEmailLockInRtdb } from './db/lockedEmails';
 import { useRelationalDatabase } from './db/relationalEngine';
+import { GuestRole } from './db/types';
+import { isSafeImageUrl } from './utils/universityImageFetcher';
+
+const PORTAL_SESSION_KEY = 'smart_guest_portal_session';
+
+export interface GuestPortalSession {
+  mode: 'guest';
+  email: string;
+  role?: GuestRole;
+  uniId: number;
+  lockedUniId: number;
+  uniName: string;
+  uniShortCode: string;
+  uniImageUrl?: string;
+  uniIsCustomImage?: boolean;
+  loggedInAt: string;
+}
+
+export interface AdminPortalSession {
+  mode: 'admin';
+  email: string;
+  loggedInAt: string;
+}
+
+export type PortalSession = GuestPortalSession | AdminPortalSession;
+
+function readStoredPortalSession(): PortalSession | null {
+  try {
+    const raw = window.localStorage.getItem(PORTAL_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.email !== 'string' || !parsed.email.trim()) {
+      return null;
+    }
+
+    if (parsed.mode === 'admin') {
+      return {
+        mode: 'admin',
+        email: parsed.email.trim(),
+        loggedInAt: typeof parsed.loggedInAt === 'string' ? parsed.loggedInAt : '',
+      };
+    }
+
+    if (
+      typeof parsed.uniId === 'number' &&
+      typeof parsed.uniName === 'string' &&
+      parsed.uniName.trim().length > 0
+    ) {
+      const storedRole =
+        parsed.role === 'Student' || parsed.role === 'Teacher' ? parsed.role : undefined;
+      const storedLockedUniId =
+        typeof parsed.lockedUniId === 'number' ? parsed.lockedUniId : parsed.uniId;
+      return {
+        mode: 'guest',
+        email: parsed.email.trim(),
+        ...(storedRole ? { role: storedRole } : {}),
+        uniId: storedLockedUniId,
+        lockedUniId: storedLockedUniId,
+        uniName: parsed.uniName.trim(),
+        uniShortCode: typeof parsed.uniShortCode === 'string' ? parsed.uniShortCode : '',
+        uniImageUrl: isSafeImageUrl(parsed.uniImageUrl) ? parsed.uniImageUrl : undefined,
+        uniIsCustomImage: Boolean(parsed.uniIsCustomImage),
+        loggedInAt: typeof parsed.loggedInAt === 'string' ? parsed.loggedInAt : '',
+      };
+    }
+
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 export default function App() {
-  const [showIntro, setShowIntro] = useState(true);
+  const [portalSession, setPortalSession] = useState<PortalSession | null>(() =>
+    readStoredPortalSession()
+  );
+  const [isShowingStartScreen, setIsShowingStartScreen] = useState(false);
   const [activeTab, setActiveTab] = useState<ActiveTab>('lookup');
-  const [isOrganizerUnlocked, setIsOrganizerUnlocked] = useState(false);
-  const [showPinModal, setShowPinModal] = useState(false);
+  const [showAdminLoginModal, setShowAdminLoginModal] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [showLogoutNotice, setShowLogoutNotice] = useState(false);
 
@@ -31,13 +104,38 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [showLogoutNotice]);
 
-  const handleDismissIntro = useCallback(() => {
-    setShowIntro(false);
-  }, []);
+  // Verify any active guest session against live /Locked_Emails in Firebase RTDB
+  useEffect(() => {
+    if (!portalSession || portalSession.mode !== 'guest') return;
+    let cancelled = false;
+
+    const verifyGuestLock = async () => {
+      try {
+        const lockEntry = await findEmailLockInRtdb(portalSession.email);
+        if (cancelled) return;
+        if (!lockEntry || lockEntry.record.uni_id !== portalSession.lockedUniId) {
+          try {
+            window.localStorage.removeItem(PORTAL_SESSION_KEY);
+          } catch {
+            // Ignore storage errors
+          }
+          setPortalSession(null);
+        }
+      } catch {
+        // Keep current session on transient network failure; runtime UI still filters strictly by lockedUniId
+      }
+    };
+
+    void verifyGuestLock();
+    return () => {
+      cancelled = true;
+    };
+  }, [portalSession?.mode, portalSession?.email, portalSession?.mode === 'guest' ? portalSession.lockedUniId : null]);
 
   const {
     db,
-    resetToDemo,
+    isLoading,
+    dbError,
     clearAllEventData,
     lookupGuestDashboard,
     createUniversity,
@@ -57,57 +155,125 @@ export default function App() {
     deleteEvent,
   } = useRelationalDatabase();
 
-  const handleLockOrganizer = () => {
+  const handlePortalLogin = ({ email, university }: LoginGateSubmitPayload) => {
+    const session: GuestPortalSession = {
+      mode: 'guest',
+      email,
+      uniId: university.uni_id,
+      lockedUniId: university.uni_id,
+      uniName: university.uni_name,
+      uniShortCode: university.short_code,
+      uniImageUrl: isSafeImageUrl(university.imageUrl) ? university.imageUrl : undefined,
+      uniIsCustomImage: Boolean(university.isCustomImage),
+      loggedInAt: new Date().toISOString(),
+    };
+    try {
+      window.localStorage.setItem(PORTAL_SESSION_KEY, JSON.stringify(session));
+    } catch {
+      // Ignore storage errors in restricted environments
+    }
+    setPortalSession(session);
+    setIsShowingStartScreen(false);
+    setShowLogoutNotice(false);
+    setActiveTab('lookup');
+  };
+
+  const handleAdminLogin = (adminEmail: string) => {
+    const session: AdminPortalSession = {
+      mode: 'admin',
+      email: adminEmail,
+      loggedInAt: new Date().toISOString(),
+    };
+    try {
+      window.localStorage.setItem(PORTAL_SESSION_KEY, JSON.stringify(session));
+    } catch {
+      // Ignore storage errors in restricted environments
+    }
+    setShowAdminLoginModal(false);
+    setShowLogoutNotice(false);
+    setPortalSession(session);
+    setIsShowingStartScreen(false);
+  };
+
+  const handleNavigateBackToStart = () => {
+    setIsShowingStartScreen(true);
+  };
+
+  const handleResumeSession = () => {
+    setIsShowingStartScreen(false);
+  };
+
+  const handleRequestLogout = () => {
     setShowLogoutConfirm(true);
   };
 
   const handleConfirmLogout = () => {
     setShowLogoutConfirm(false);
-    setIsOrganizerUnlocked(false);
-    if (activeTab === 'admin') {
-      setActiveTab('lookup');
+    setIsShowingStartScreen(false);
+    setActiveTab('lookup');
+    try {
+      window.localStorage.removeItem(PORTAL_SESSION_KEY);
+    } catch {
+      // Ignore storage errors
     }
+    setPortalSession(null);
     setShowLogoutNotice(true);
   };
 
-  const handleUnlockSuccess = () => {
-    setIsOrganizerUnlocked(true);
-    setShowPinModal(false);
-    setShowLogoutNotice(false);
-  };
+  if (!portalSession || isShowingStartScreen) {
+    return (
+      <>
+        <LoginGateScreen
+          universities={db.universities}
+          isLoading={isLoading}
+          dbError={dbError}
+          activeSession={portalSession}
+          onResumeSession={handleResumeSession}
+          onLogin={handlePortalLogin}
+          onOpenAdminLogin={() => setShowAdminLoginModal(true)}
+          logoutNotice={showLogoutNotice}
+          onDismissLogoutNotice={() => setShowLogoutNotice(false)}
+        />
+        <AdminLoginModal
+          isOpen={showAdminLoginModal}
+          onClose={() => setShowAdminLoginModal(false)}
+          onSuccess={handleAdminLogin}
+        />
+      </>
+    );
+  }
 
-  return (
-    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 pb-20 md:pb-12">
-      <AnimatePresence>
-        {showIntro && <WelcomeIntroScreen onEnter={handleDismissIntro} />}
-      </AnimatePresence>
-
-      <TopNav
-        activeTab={activeTab}
-        onSelectTab={setActiveTab}
-        isOrganizerUnlocked={isOrganizerUnlocked}
-        onLockOrganizer={handleLockOrganizer}
-      />
-
-      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
-        {activeTab === 'lookup' && (
-          <GuestLookupView
-            db={db}
-            isOrganizerUnlocked={isOrganizerUnlocked}
-            lookupGuestDashboard={lookupGuestDashboard}
-            onNavigateToAdmin={() => setActiveTab('admin')}
+  if (portalSession.mode === 'admin') {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] text-slate-900 pb-12">
+        <header className="sticky top-0 z-40 border-b border-slate-200/90 bg-white/95 backdrop-blur-md">
+          <div
+            aria-hidden="true"
+            className="h-1 w-full bg-gradient-to-r from-[#2563EB] via-blue-500 to-teal-500"
           />
-        )}
+          <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+            <div className="flex items-center gap-3">
+              <span className="font-display text-base sm:text-lg font-bold tracking-tight bg-gradient-to-r from-blue-700 to-teal-600 bg-clip-text text-transparent whitespace-nowrap">
+                CampusGuest
+              </span>
+              <span className="inline-flex items-center gap-1.5 rounded-md bg-blue-50 px-2.5 py-1 text-xs font-semibold text-[#2563EB]">
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Organizer Console</span>
+              </span>
+            </div>
+            <span className="hidden text-xs font-medium text-slate-500 sm:inline">
+              {portalSession.email}
+            </span>
+          </div>
+        </header>
 
-        {activeTab === 'schedule' && <ScheduleMealsView db={db} />}
-
-        {activeTab === 'admin' && isOrganizerUnlocked && (
+        <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
           <AdminPanelView
             db={db}
-            isUnlocked={isOrganizerUnlocked}
-            onUnlock={() => setIsOrganizerUnlocked(true)}
-            onLock={handleLockOrganizer}
-            onResetToDemo={resetToDemo}
+            isLoading={isLoading}
+            dbError={dbError}
+            onBack={handleNavigateBackToStart}
+            onLock={handleRequestLogout}
             onClearAllData={clearAllEventData}
             createUniversity={createUniversity}
             updateUniversity={updateUniversity}
@@ -125,84 +291,52 @@ export default function App() {
             updateEvent={updateEvent}
             deleteEvent={deleteEvent}
           />
+        </main>
+
+        <footer className="mx-auto mt-8 max-w-7xl border-t border-slate-200 px-4 pt-6 text-xs text-slate-500 sm:px-6 lg:px-8">
+          <span>University Guest Management System · Organizer Console</span>
+        </footer>
+
+        <LogoutConfirmModal
+          isOpen={showLogoutConfirm}
+          onCancel={() => setShowLogoutConfirm(false)}
+          onConfirm={handleConfirmLogout}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 pb-20 md:pb-12">
+      <TopNav
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        onBack={handleNavigateBackToStart}
+        onLogout={handleRequestLogout}
+      />
+
+      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+        {activeTab === 'lookup' && (
+          <GuestLookupView
+            db={db}
+            isLoading={isLoading}
+            portalSession={portalSession}
+            lookupGuestDashboard={lookupGuestDashboard}
+          />
         )}
+
+        {activeTab === 'schedule' && <ScheduleMealsView db={db} />}
       </main>
 
       <footer className="mx-auto mt-8 max-w-7xl border-t border-slate-200 px-4 pt-6 text-xs text-slate-500 sm:px-6 lg:px-8">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <span>University Guest Management System · Campus Guest Guide</span>
-
-          <div className="flex items-center gap-4">
-            {!isOrganizerUnlocked ? (
-              <button
-                type="button"
-                onClick={() => setShowPinModal(true)}
-                className="inline-flex min-h-[36px] items-center gap-1.5 text-xs font-bold text-slate-500 transition-colors hover:text-slate-800"
-              >
-                <Lock className="h-3 w-3" aria-hidden="true" />
-                <span>Login</span>
-              </button>
-            ) : (
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('admin')}
-                  className="hover:text-slate-900 hover:underline"
-                >
-                  Admin Panel
-                </button>
-                <button
-                  type="button"
-                  onClick={handleLockOrganizer}
-                  className="inline-flex items-center gap-1 font-medium text-slate-600 hover:text-slate-900"
-                >
-                  <LogOut className="h-3 w-3" aria-hidden="true" />
-                  <span>Logout</span>
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
+        <span>University Guest Management System · Campus Guest Guide</span>
       </footer>
-
-      <PinLoginModal
-        isOpen={showPinModal}
-        onClose={() => setShowPinModal(false)}
-        onSuccess={handleUnlockSuccess}
-      />
 
       <LogoutConfirmModal
         isOpen={showLogoutConfirm}
         onCancel={() => setShowLogoutConfirm(false)}
         onConfirm={handleConfirmLogout}
       />
-
-      <AnimatePresence>
-        {showLogoutNotice && (
-          <motion.div
-            role="status"
-            aria-live="polite"
-            initial={{ opacity: 0, y: 16, scale: 0.96 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 12, scale: 0.96 }}
-            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-            className="fixed bottom-18 right-4 left-4 z-50 mx-auto flex max-w-sm items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-white px-4 py-3 text-xs font-medium text-slate-800 shadow-lg md:bottom-6 md:left-auto md:right-6 md:mx-0"
-          >
-            <div className="flex items-center gap-2.5">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-[#059669]" aria-hidden="true" />
-              <span>You have been logged out.</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowLogoutNotice(false)}
-              aria-label="Dismiss notification"
-              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </motion.div>
-        )}
-      </AnimatePresence>
     </div>
   );
 }

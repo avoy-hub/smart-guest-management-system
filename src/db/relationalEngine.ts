@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DataSnapshot, get, onValue, ref, remove, set, update } from 'firebase/database';
+import { deriveShortCode, isSafeImageUrl } from '../utils/universityImageFetcher';
 import { rtdb } from './firebase';
-import { INITIAL_SEED_DATA } from './seedData';
+import { clearAllLockedEmails, removeLockedEmailsForUniversity } from './lockedEmails';
 import {
   Accommodation,
   AccommodationGender,
@@ -39,47 +40,20 @@ type TableKeyMap = {
   eventsSchedule: Map<number, string>;
 };
 
-function cloneSeed(): DatabaseState {
-  return JSON.parse(JSON.stringify(INITIAL_SEED_DATA)) as DatabaseState;
-}
-
-function buildSeedPayload(): Record<string, unknown> {
-  const seed = cloneSeed();
+function createEmptyDbState(): DatabaseState {
   return {
-    [RTDB_PATHS.universities]: Object.fromEntries(
-      seed.universities.map((u) => [String(u.uni_id), u])
-    ),
-    [RTDB_PATHS.guestsTeams]: Object.fromEntries(
-      seed.guestsTeams.map((g) => [String(g.guest_id), g])
-    ),
-    [RTDB_PATHS.accommodations]: Object.fromEntries(
-      seed.accommodations.map((a) => [String(a.acc_id), a])
-    ),
-    [RTDB_PATHS.meals]: Object.fromEntries(
-      seed.meals.map((m) => [String(m.meal_id), m])
-    ),
-    [RTDB_PATHS.eventsSchedule]: Object.fromEntries(
-      seed.eventsSchedule.map((e) => [String(e.event_id), e])
-    ),
-    [RTDB_PATHS.eventState]: 'seeded',
-  };
-}
-
-function buildSeedKeyMap(): TableKeyMap {
-  return {
-    universities: new Map(
-      INITIAL_SEED_DATA.universities.map((u) => [u.uni_id, String(u.uni_id)])
-    ),
-    guestsTeams: new Map(
-      INITIAL_SEED_DATA.guestsTeams.map((g) => [g.guest_id, String(g.guest_id)])
-    ),
-    accommodations: new Map(
-      INITIAL_SEED_DATA.accommodations.map((a) => [a.acc_id, String(a.acc_id)])
-    ),
-    meals: new Map(INITIAL_SEED_DATA.meals.map((m) => [m.meal_id, String(m.meal_id)])),
-    eventsSchedule: new Map(
-      INITIAL_SEED_DATA.eventsSchedule.map((e) => [e.event_id, String(e.event_id)])
-    ),
+    universities: [],
+    guestsTeams: [],
+    accommodations: [],
+    meals: [],
+    eventsSchedule: [],
+    sequences: {
+      uni_id: 0,
+      guest_id: 0,
+      acc_id: 0,
+      meal_id: 0,
+      event_id: 0,
+    },
   };
 }
 
@@ -94,10 +68,42 @@ function computeNextId<T>(items: T[], getId: (item: T) => number): number {
     : Math.max(...items.map((item) => Number(getId(item)) || 0), 0) + 1;
 }
 
+function parseUniversitiesSnapshot(snap: DataSnapshot): {
+  items: University[];
+  keyMap: Map<number, string>;
+} {
+  const items: University[] = [];
+  const keyMap = new Map<number, string>();
+
+  snap.forEach((childSnap) => {
+    const raw = childSnap.val();
+    if (raw && typeof raw === 'object') {
+      const typed = raw as Partial<University>;
+      const resolvedId = Number(typed.uni_id) || Number(childSnap.key) || 0;
+      const safeUrl = isSafeImageUrl(typed.imageUrl) ? typed.imageUrl.trim() : undefined;
+      const mapped: University = {
+        uni_id: resolvedId,
+        uni_name: String(typed.uni_name ?? ''),
+        short_code: String(typed.short_code ?? ''),
+        ...(safeUrl ? { imageUrl: safeUrl } : {}),
+        ...(safeUrl && typed.isCustomImage ? { isCustomImage: true } : {}),
+      };
+      items.push(mapped);
+      if (childSnap.key !== null) {
+        keyMap.set(resolvedId, childSnap.key);
+      }
+    }
+    return false;
+  });
+
+  items.sort((a, b) => (Number(a.uni_id) || 0) - (Number(b.uni_id) || 0));
+  return { items, keyMap };
+}
+
 function extractSnapshotRows<T>(
   snap: DataSnapshot,
   getId: (item: T) => number,
-  mapItem?: (item: T) => T
+  mapItem?: (item: T, childKey: string | null) => T
 ): { items: T[]; keyMap: Map<number, string> } {
   const items: T[] = [];
   const keyMap = new Map<number, string>();
@@ -106,8 +112,8 @@ function extractSnapshotRows<T>(
     const raw = childSnap.val();
     if (raw && typeof raw === 'object') {
       const typed = raw as T;
-      const mapped = mapItem ? mapItem(typed) : typed;
-      const id = Number(getId(mapped)) || 0;
+      const mapped = mapItem ? mapItem(typed, childSnap.key) : typed;
+      const id = Number(getId(mapped)) || Number(childSnap.key) || 0;
       items.push(mapped);
       if (childSnap.key !== null) {
         keyMap.set(id, childSnap.key);
@@ -153,7 +159,9 @@ LIMIT 1;`;
 }
 
 export function useRelationalDatabase() {
-  const [db, setDb] = useState<DatabaseState>(() => cloneSeed());
+  const [db, setDb] = useState<DatabaseState>(() => createEmptyDbState());
+  const [isLoading, setIsLoading] = useState(true);
+  const [dbError, setDbError] = useState<string | null>(null);
   const dbRef = useRef<DatabaseState>(db);
   dbRef.current = db;
 
@@ -174,129 +182,204 @@ export function useRelationalDatabase() {
     eventsSchedule: new Map(),
   });
 
-  // Connect to Firebase Realtime Database, seed once if fresh/empty, and listen via onValue
+  // Fetch directly from Firebase Realtime Database on mount and subscribe via onValue.
+  // Never auto-seeds or overwrites Firebase with seedData when empty.
   useEffect(() => {
     let cancelled = false;
     const unsubscribes: Array<() => void> = [];
 
-    const initAndSubscribe = async () => {
+    const parseGuests = (snap: DataSnapshot) =>
+      extractSnapshotRows<GuestTeam>(snap, (g) => g.guest_id);
+
+    const parseAccommodations = (snap: DataSnapshot) =>
+      extractSnapshotRows<Accommodation>(
+        snap,
+        (a) => a.acc_id,
+        (a) => ({ ...a, guest_id: a.guest_id ?? null })
+      );
+
+    const parseMeals = (snap: DataSnapshot) =>
+      extractSnapshotRows<Meal>(snap, (m) => m.meal_id);
+
+    const parseEvents = (snap: DataSnapshot) =>
+      extractSnapshotRows<EventSchedule>(
+        snap,
+        (e) => e.event_id,
+        (e) =>
+          e.event_title === 'DBMS Project Showcase & Jury Viva'
+            ? { ...e, event_title: 'DBMS Project Showcase & Presentation' }
+            : e
+      );
+
+    const fetchInitialAndSubscribe = async () => {
       try {
-        const rootSnap = await get(ref(rtdb, '/'));
+        const [uniSnap, guestSnap, accSnap, mealSnap, eventSnap] = await Promise.all([
+          get(ref(rtdb, RTDB_PATHS.universities)),
+          get(ref(rtdb, RTDB_PATHS.guestsTeams)),
+          get(ref(rtdb, RTDB_PATHS.accommodations)),
+          get(ref(rtdb, RTDB_PATHS.meals)),
+          get(ref(rtdb, RTDB_PATHS.eventsSchedule)),
+        ]);
         if (cancelled) return;
 
-        const rootVal = rootSnap.val() as Record<string, unknown> | null;
-        const isCleared = rootVal?.[RTDB_PATHS.eventState] === 'cleared';
-        const hasExistingTables =
-          rootVal &&
-          (rootVal[RTDB_PATHS.universities] ||
-            rootVal[RTDB_PATHS.guestsTeams] ||
-            rootVal[RTDB_PATHS.accommodations] ||
-            rootVal[RTDB_PATHS.meals] ||
-            rootVal[RTDB_PATHS.eventsSchedule]);
+        const parsedUnis = parseUniversitiesSnapshot(uniSnap);
+        const parsedGuests = parseGuests(guestSnap);
+        const parsedAcc = parseAccommodations(accSnap);
+        const parsedMeals = parseMeals(mealSnap);
+        const parsedEvents = parseEvents(eventSnap);
 
-        if (!hasExistingTables && !isCleared) {
-          await update(ref(rtdb, '/'), buildSeedPayload());
-        }
+        rtdbKeysRef.current = {
+          universities: parsedUnis.keyMap,
+          guestsTeams: parsedGuests.keyMap,
+          accommodations: parsedAcc.keyMap,
+          meals: parsedMeals.keyMap,
+          eventsSchedule: parsedEvents.keyMap,
+        };
+
+        commitDb({
+          universities: parsedUnis.items,
+          guestsTeams: parsedGuests.items,
+          accommodations: parsedAcc.items,
+          meals: parsedMeals.items,
+          eventsSchedule: parsedEvents.items,
+          sequences: {
+            uni_id: computeMaxId(parsedUnis.items, (u) => u.uni_id),
+            guest_id: computeMaxId(parsedGuests.items, (g) => g.guest_id),
+            acc_id: computeMaxId(parsedAcc.items, (a) => a.acc_id),
+            meal_id: computeMaxId(parsedMeals.items, (m) => m.meal_id),
+            event_id: computeMaxId(parsedEvents.items, (e) => e.event_id),
+          },
+        });
+        setDbError(null);
       } catch (err) {
-        console.error('Firebase RTDB initialization check failed:', err);
+        if (cancelled) return;
+        console.error('Firebase RTDB initial fetch failed:', err);
+        setDbError(formatRtdbError(err));
+      } finally {
+        if (!cancelled) {
+          setIsLoading(false);
+        }
       }
 
       if (cancelled) return;
 
       unsubscribes.push(
-        onValue(ref(rtdb, RTDB_PATHS.universities), (snap) => {
-          const { items: universities, keyMap } = extractSnapshotRows<University>(
-            snap,
-            (u) => u.uni_id
-          );
-          rtdbKeysRef.current.universities = keyMap;
-          commitDb((prev) => ({
-            ...prev,
-            universities,
-            sequences: {
-              ...prev.sequences,
-              uni_id: computeMaxId(universities, (u) => u.uni_id),
-            },
-          }));
-        })
+        onValue(
+          ref(rtdb, RTDB_PATHS.universities),
+          (snap) => {
+            const { items: universities, keyMap } = parseUniversitiesSnapshot(snap);
+            rtdbKeysRef.current.universities = keyMap;
+            setDbError(null);
+            commitDb((prev) => ({
+              ...prev,
+              universities,
+              sequences: {
+                ...prev.sequences,
+                uni_id: computeMaxId(universities, (u) => u.uni_id),
+              },
+            }));
+          },
+          (err) => {
+            console.error('Firebase RTDB universities listener error:', err);
+            setDbError(formatRtdbError(err));
+          }
+        )
       );
 
       unsubscribes.push(
-        onValue(ref(rtdb, RTDB_PATHS.guestsTeams), (snap) => {
-          const { items: guestsTeams, keyMap } = extractSnapshotRows<GuestTeam>(
-            snap,
-            (g) => g.guest_id
-          );
-          rtdbKeysRef.current.guestsTeams = keyMap;
-          commitDb((prev) => ({
-            ...prev,
-            guestsTeams,
-            sequences: {
-              ...prev.sequences,
-              guest_id: computeMaxId(guestsTeams, (g) => g.guest_id),
-            },
-          }));
-        })
+        onValue(
+          ref(rtdb, RTDB_PATHS.guestsTeams),
+          (snap) => {
+            const { items: guestsTeams, keyMap } = parseGuests(snap);
+            rtdbKeysRef.current.guestsTeams = keyMap;
+            setDbError(null);
+            commitDb((prev) => ({
+              ...prev,
+              guestsTeams,
+              sequences: {
+                ...prev.sequences,
+                guest_id: computeMaxId(guestsTeams, (g) => g.guest_id),
+              },
+            }));
+          },
+          (err) => {
+            console.error('Firebase RTDB guests_teams listener error:', err);
+            setDbError(formatRtdbError(err));
+          }
+        )
       );
 
       unsubscribes.push(
-        onValue(ref(rtdb, RTDB_PATHS.accommodations), (snap) => {
-          const { items: accommodations, keyMap } = extractSnapshotRows<Accommodation>(
-            snap,
-            (a) => a.acc_id,
-            (a) => ({ ...a, guest_id: a.guest_id ?? null })
-          );
-          rtdbKeysRef.current.accommodations = keyMap;
-          commitDb((prev) => ({
-            ...prev,
-            accommodations,
-            sequences: {
-              ...prev.sequences,
-              acc_id: computeMaxId(accommodations, (a) => a.acc_id),
-            },
-          }));
-        })
+        onValue(
+          ref(rtdb, RTDB_PATHS.accommodations),
+          (snap) => {
+            const { items: accommodations, keyMap } = parseAccommodations(snap);
+            rtdbKeysRef.current.accommodations = keyMap;
+            setDbError(null);
+            commitDb((prev) => ({
+              ...prev,
+              accommodations,
+              sequences: {
+                ...prev.sequences,
+                acc_id: computeMaxId(accommodations, (a) => a.acc_id),
+              },
+            }));
+          },
+          (err) => {
+            console.error('Firebase RTDB accommodation listener error:', err);
+            setDbError(formatRtdbError(err));
+          }
+        )
       );
 
       unsubscribes.push(
-        onValue(ref(rtdb, RTDB_PATHS.meals), (snap) => {
-          const { items: meals, keyMap } = extractSnapshotRows<Meal>(snap, (m) => m.meal_id);
-          rtdbKeysRef.current.meals = keyMap;
-          commitDb((prev) => ({
-            ...prev,
-            meals,
-            sequences: {
-              ...prev.sequences,
-              meal_id: computeMaxId(meals, (m) => m.meal_id),
-            },
-          }));
-        })
+        onValue(
+          ref(rtdb, RTDB_PATHS.meals),
+          (snap) => {
+            const { items: meals, keyMap } = parseMeals(snap);
+            rtdbKeysRef.current.meals = keyMap;
+            setDbError(null);
+            commitDb((prev) => ({
+              ...prev,
+              meals,
+              sequences: {
+                ...prev.sequences,
+                meal_id: computeMaxId(meals, (m) => m.meal_id),
+              },
+            }));
+          },
+          (err) => {
+            console.error('Firebase RTDB meals listener error:', err);
+            setDbError(formatRtdbError(err));
+          }
+        )
       );
 
       unsubscribes.push(
-        onValue(ref(rtdb, RTDB_PATHS.eventsSchedule), (snap) => {
-          const { items: eventsSchedule, keyMap } = extractSnapshotRows<EventSchedule>(
-            snap,
-            (e) => e.event_id,
-            (e) =>
-              e.event_title === 'DBMS Project Showcase & Jury Viva'
-                ? { ...e, event_title: 'DBMS Project Showcase & Presentation' }
-                : e
-          );
-          rtdbKeysRef.current.eventsSchedule = keyMap;
-          commitDb((prev) => ({
-            ...prev,
-            eventsSchedule,
-            sequences: {
-              ...prev.sequences,
-              event_id: computeMaxId(eventsSchedule, (e) => e.event_id),
-            },
-          }));
-        })
+        onValue(
+          ref(rtdb, RTDB_PATHS.eventsSchedule),
+          (snap) => {
+            const { items: eventsSchedule, keyMap } = parseEvents(snap);
+            rtdbKeysRef.current.eventsSchedule = keyMap;
+            setDbError(null);
+            commitDb((prev) => ({
+              ...prev,
+              eventsSchedule,
+              sequences: {
+                ...prev.sequences,
+                event_id: computeMaxId(eventsSchedule, (e) => e.event_id),
+              },
+            }));
+          },
+          (err) => {
+            console.error('Firebase RTDB events_schedule listener error:', err);
+            setDbError(formatRtdbError(err));
+          }
+        )
       );
     };
 
-    void initAndSubscribe();
+    void fetchInitialAndSubscribe();
 
     return () => {
       cancelled = true;
@@ -304,41 +387,10 @@ export function useRelationalDatabase() {
     };
   }, [commitDb]);
 
-  const resetToDemo = useCallback(async (): Promise<DbActionResult> => {
-    const prevDb = dbRef.current;
-    const prevKeys = rtdbKeysRef.current;
-    commitDb(cloneSeed());
-    rtdbKeysRef.current = buildSeedKeyMap();
-    try {
-      await update(ref(rtdb, '/'), {
-        ...buildSeedPayload(),
-        sequences: null,
-      });
-      return { ok: true };
-    } catch (err) {
-      commitDb(prevDb);
-      rtdbKeysRef.current = prevKeys;
-      return { ok: false, error: formatRtdbError(err) };
-    }
-  }, [commitDb]);
-
   const clearAllEventData = useCallback(async (): Promise<DbActionResult> => {
     const prevDb = dbRef.current;
     const prevKeys = rtdbKeysRef.current;
-    commitDb({
-      universities: [],
-      guestsTeams: [],
-      accommodations: [],
-      meals: [],
-      eventsSchedule: [],
-      sequences: {
-        uni_id: 0,
-        guest_id: 0,
-        acc_id: 0,
-        meal_id: 0,
-        event_id: 0,
-      },
-    });
+    commitDb(createEmptyDbState());
     rtdbKeysRef.current = {
       universities: new Map(),
       guestsTeams: new Map(),
@@ -354,8 +406,10 @@ export function useRelationalDatabase() {
         remove(ref(rtdb, RTDB_PATHS.meals)),
         remove(ref(rtdb, RTDB_PATHS.eventsSchedule)),
         remove(ref(rtdb, 'sequences')),
-        set(ref(rtdb, RTDB_PATHS.eventState), 'cleared'),
+        remove(ref(rtdb, RTDB_PATHS.eventState)),
+        clearAllLockedEmails(),
       ]);
+      setDbError(null);
       return { ok: true };
     } catch (err) {
       commitDb(prevDb);
@@ -369,16 +423,27 @@ export function useRelationalDatabase() {
     (
       guestId: number,
       role: GuestRole,
-      gender: AccommodationGender
+      gender: AccommodationGender,
+      allowedUniId?: number
     ): GuestLookupResult | null => {
       const guest = db.guestsTeams.find((g) => g.guest_id === guestId);
       if (!guest) return null;
+      if (allowedUniId !== undefined && guest.uni_id !== allowedUniId) {
+        return null;
+      }
       const university = db.universities.find((u) => u.uni_id === guest.uni_id);
       if (!university) return null;
+      if (allowedUniId !== undefined && university.uni_id !== allowedUniId) {
+        return null;
+      }
 
       const teamOverride =
         db.accommodations.find(
-          (a) => a.guest_id === guest.guest_id && a.role === role && a.gender === gender
+          (a) =>
+            a.uni_id === guest.uni_id &&
+            a.guest_id === guest.guest_id &&
+            a.role === role &&
+            a.gender === gender
         ) ?? null;
 
       const cohortAcc =
@@ -419,14 +484,25 @@ export function useRelationalDatabase() {
 
   // --- Universities CRUD ---
   const createUniversity = useCallback(
-    async (payload: Omit<University, 'uni_id'>): Promise<DbActionResult<University>> => {
+    async (payload: {
+      uni_name: string;
+      short_code?: string;
+      imageUrl?: string;
+      isCustomImage?: boolean;
+    }): Promise<DbActionResult<University>> => {
       const current = dbRef.current;
       const uni_name = payload.uni_name.trim();
-      const short_code = payload.short_code.trim().toUpperCase();
-      if (!uni_name || !short_code) {
+      const rawShortCode = payload.short_code?.trim().toUpperCase() ?? '';
+      const short_code =
+        rawShortCode ||
+        deriveShortCode(
+          uni_name,
+          current.universities.map((u) => u.short_code)
+        );
+      if (!uni_name) {
         return {
           ok: false,
-          error: 'NOT NULL violation: University name and short code are required.',
+          error: 'NOT NULL violation: University name is required.',
         };
       }
       if (current.universities.some((u) => u.uni_name.toLowerCase() === uni_name.toLowerCase())) {
@@ -442,7 +518,14 @@ export function useRelationalDatabase() {
         };
       }
       const nextId = computeNextId(current.universities, (u) => u.uni_id);
-      const created: University = { uni_id: nextId, uni_name, short_code };
+      const safeImageUrl = isSafeImageUrl(payload.imageUrl) ? payload.imageUrl : undefined;
+      const created: University = {
+        uni_id: nextId,
+        uni_name,
+        short_code,
+        ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
+        ...(safeImageUrl && payload.isCustomImage ? { isCustomImage: true } : {}),
+      };
 
       rtdbKeysRef.current.universities.set(nextId, String(nextId));
       commitDb((prev) => ({
@@ -466,11 +549,19 @@ export function useRelationalDatabase() {
     async (payload: University): Promise<DbActionResult<University>> => {
       const current = dbRef.current;
       const uni_name = payload.uni_name.trim();
-      const short_code = payload.short_code.trim().toUpperCase();
-      if (!uni_name || !short_code) {
+      const rawShortCode = payload.short_code?.trim().toUpperCase() ?? '';
+      const short_code =
+        rawShortCode ||
+        deriveShortCode(
+          uni_name,
+          current.universities
+            .filter((u) => u.uni_id !== payload.uni_id)
+            .map((u) => u.short_code)
+        );
+      if (!uni_name) {
         return {
           ok: false,
-          error: 'NOT NULL violation: University name and short code are required.',
+          error: 'NOT NULL violation: University name is required.',
         };
       }
       if (
@@ -494,7 +585,19 @@ export function useRelationalDatabase() {
           error: `UNIQUE constraint "universities_short_code_key" violated: "${short_code}" already exists.`,
         };
       }
-      const updated: University = { uni_id: payload.uni_id, uni_name, short_code };
+      const existing = current.universities.find((u) => u.uni_id === payload.uni_id);
+      const resolvedImage =
+        'imageUrl' in payload ? payload.imageUrl : existing?.imageUrl;
+      const safeImageUrl = isSafeImageUrl(resolvedImage) ? resolvedImage.trim() : undefined;
+      const resolvedIsCustom =
+        payload.isCustomImage !== undefined ? Boolean(payload.isCustomImage) : Boolean(existing?.isCustomImage);
+      const updated: University = {
+        uni_id: payload.uni_id,
+        uni_name,
+        short_code,
+        ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
+        ...(safeImageUrl && resolvedIsCustom ? { isCustomImage: true } : {}),
+      };
       const key = rtdbKeysRef.current.universities.get(payload.uni_id) ?? String(payload.uni_id);
 
       commitDb((prev) => ({
@@ -502,7 +605,13 @@ export function useRelationalDatabase() {
         universities: prev.universities.map((u) => (u.uni_id === payload.uni_id ? updated : u)),
       }));
       try {
-        await set(ref(rtdb, `${RTDB_PATHS.universities}/${key}`), updated);
+        await update(ref(rtdb, `${RTDB_PATHS.universities}/${key}`), {
+          uni_id: updated.uni_id,
+          uni_name: updated.uni_name,
+          short_code: updated.short_code,
+          imageUrl: updated.imageUrl ?? null,
+          isCustomImage: updated.isCustomImage ?? null,
+        });
         return { ok: true, data: updated };
       } catch (err) {
         commitDb(current);
@@ -574,6 +683,8 @@ export function useRelationalDatabase() {
           rtdbKeysRef.current.accommodations.delete(acc.acc_id);
           removePromises.push(remove(ref(rtdb, `${RTDB_PATHS.accommodations}/${accKey}`)));
         });
+
+        removePromises.push(removeLockedEmailsForUniversity(uniId));
 
         await Promise.all(removePromises);
         return { ok: true };
@@ -684,7 +795,7 @@ export function useRelationalDatabase() {
         guestsTeams: prev.guestsTeams.map((g) => (g.guest_id === payload.guest_id ? updated : g)),
       }));
       try {
-        await set(ref(rtdb, `${RTDB_PATHS.guestsTeams}/${key}`), updated);
+        await update(ref(rtdb, `${RTDB_PATHS.guestsTeams}/${key}`), updated);
         return { ok: true, data: updated };
       } catch (err) {
         commitDb(current);
@@ -886,7 +997,7 @@ export function useRelationalDatabase() {
         accommodations: prev.accommodations.map((a) => (a.acc_id === payload.acc_id ? updated : a)),
       }));
       try {
-        await set(ref(rtdb, `${RTDB_PATHS.accommodations}/${key}`), updated);
+        await update(ref(rtdb, `${RTDB_PATHS.accommodations}/${key}`), updated);
         return { ok: true, data: updated };
       } catch (writeErr) {
         commitDb(current);
@@ -986,7 +1097,7 @@ export function useRelationalDatabase() {
       meals: prev.meals.map((m) => (m.meal_id === payload.meal_id ? updated : m)),
     }));
     try {
-      await set(ref(rtdb, `${RTDB_PATHS.meals}/${key}`), updated);
+      await update(ref(rtdb, `${RTDB_PATHS.meals}/${key}`), updated);
       return { ok: true, data: updated };
     } catch (err) {
       commitDb(current);
@@ -1096,7 +1207,7 @@ export function useRelationalDatabase() {
       eventsSchedule: prev.eventsSchedule.map((e) => (e.event_id === payload.event_id ? updated : e)),
     }));
     try {
-      await set(ref(rtdb, `${RTDB_PATHS.eventsSchedule}/${key}`), updated);
+      await update(ref(rtdb, `${RTDB_PATHS.eventsSchedule}/${key}`), updated);
       return { ok: true, data: updated };
     } catch (err) {
       commitDb(current);
@@ -1132,7 +1243,8 @@ export function useRelationalDatabase() {
 
   return {
     db,
-    resetToDemo,
+    isLoading,
+    dbError,
     clearAllEventData,
     lookupGuestDashboard,
     createUniversity,

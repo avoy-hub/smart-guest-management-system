@@ -5,12 +5,8 @@ import {
   BedDouble,
   Building2,
   CalendarClock,
-  Check,
-  ChevronDown,
-  ChevronUp,
-  Code2,
   Compass,
-  Copy,
+  GraduationCap,
   MapPin,
   Phone,
   ShieldCheck,
@@ -18,58 +14,90 @@ import {
   UserCheck,
   Utensils,
 } from 'lucide-react';
+import type { GuestPortalSession } from '../App';
 import {
   AccommodationGender,
   DatabaseState,
   GuestLookupResult,
   GuestRole,
 } from '../db/types';
+import {
+  generateCampusIllustrationDataUrl,
+  resolveFirebaseImageUrl,
+} from '../utils/universityImageFetcher';
 
 interface GuestLookupViewProps {
   db: DatabaseState;
-  isOrganizerUnlocked: boolean;
+  isLoading?: boolean;
+  portalSession: GuestPortalSession;
   lookupGuestDashboard: (
     guestId: number,
     role: GuestRole,
-    gender: AccommodationGender
+    gender: AccommodationGender,
+    allowedUniId?: number
   ) => GuestLookupResult | null;
-  onNavigateToAdmin: () => void;
 }
-
-const CAMPUS_IMAGE_URL = '/assets/aistudio/WhatsApp_Image_2026-11-21_at_2.10.16_AM_ad644043.jpeg';
 
 export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
   db,
-  isOrganizerUnlocked,
+  isLoading = false,
+  portalSession,
   lookupGuestDashboard,
-  onNavigateToAdmin,
 }) => {
-  const [selectedUniId, setSelectedUniId] = useState<number | ''>('');
+  const lockedUniId = portalSession.lockedUniId ?? portalSession.uniId;
   const [selectedGuestId, setSelectedGuestId] = useState<number | ''>('');
-  const [selectedRole, setSelectedRole] = useState<GuestRole>('Student');
+  const [selectedRole, setSelectedRole] = useState<GuestRole>(portalSession.role ?? 'Student');
   const [selectedGender, setSelectedGender] = useState<AccommodationGender>('Male');
   const [activeResult, setActiveResult] = useState<GuestLookupResult | null>(null);
   const [lookupError, setLookupError] = useState('');
-  const [showSqlInspector, setShowSqlInspector] = useState(false);
-  const [copiedSql, setCopiedSql] = useState(false);
-  const [imageFailed, setImageFailed] = useState(false);
+  const [heroImageFailed, setHeroImageFailed] = useState(false);
+  const [cardImageFailed, setCardImageFailed] = useState(false);
 
-  // Reset selectedUniId if the chosen university was removed in Admin Panel
+  // Reset team selection whenever a new user session logs in
   useEffect(() => {
-    if (selectedUniId !== '' && !db.universities.some((u) => u.uni_id === selectedUniId)) {
-      setSelectedUniId('');
-      setSelectedGuestId('');
-      setActiveResult(null);
-    }
-  }, [db.universities, selectedUniId]);
+    setSelectedGuestId('');
+    setActiveResult(null);
+    setLookupError('');
+  }, [lockedUniId, portalSession.loggedInAt]);
 
-  // All teams belonging to the selected University (plain clean team names)
+  const loggedInUni = useMemo(
+    () => db.universities.find((u) => u.uni_id === lockedUniId) ?? null,
+    [db.universities, lockedUniId]
+  );
+
+  const bannerUniName = loggedInUni?.uni_name ?? portalSession.uniName;
+  const bannerUniCode = loggedInUni?.short_code ?? portalSession.uniShortCode;
+  const bannerFirebaseImageUrl = resolveFirebaseImageUrl(
+    loggedInUni ? loggedInUni.imageUrl : portalSession.uniImageUrl
+  );
+  const bannerArtworkFallback = useMemo(
+    () => generateCampusIllustrationDataUrl(bannerUniName, bannerUniCode),
+    [bannerUniName, bannerUniCode]
+  );
+
+  useEffect(() => {
+    setHeroImageFailed(false);
+  }, [bannerFirebaseImageUrl, bannerUniName]);
+
+  const activeHeroImageUrl =
+    !heroImageFailed && bannerFirebaseImageUrl ? bannerFirebaseImageUrl : bannerArtworkFallback;
+
+  const cardUniName = bannerUniName;
+  const cardFirebaseImageUrl = bannerFirebaseImageUrl;
+
+  useEffect(() => {
+    setCardImageFailed(false);
+  }, [cardFirebaseImageUrl, cardUniName]);
+
+  const activeCardImageUrl =
+    !cardImageFailed && cardFirebaseImageUrl ? cardFirebaseImageUrl : bannerArtworkFallback;
+
+  // All teams belonging strictly to the user's locked University
   const matchingTeams = useMemo(() => {
-    if (selectedUniId === '') return [];
-    return db.guestsTeams.filter((g) => g.uni_id === selectedUniId);
-  }, [db.guestsTeams, selectedUniId]);
+    return db.guestsTeams.filter((g) => g.uni_id === lockedUniId);
+  }, [db.guestsTeams, lockedUniId]);
 
-  // Reset selectedGuestId only if it no longer exists under the chosen university
+  // Reset selectedGuestId only if it no longer exists under the locked university
   useEffect(() => {
     if (selectedGuestId !== '' && !matchingTeams.some((m) => m.guest_id === selectedGuestId)) {
       setSelectedGuestId('');
@@ -83,7 +111,8 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
       const refreshed = lookupGuestDashboard(
         activeResult.guest.guest_id,
         activeResult.selectedRole,
-        activeResult.selectedGender
+        activeResult.selectedGender,
+        lockedUniId
       );
       setActiveResult(refreshed);
     }
@@ -92,16 +121,9 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
     activeResult?.guest.guest_id,
     activeResult?.selectedRole,
     activeResult?.selectedGender,
+    lockedUniId,
     lookupGuestDashboard,
   ]);
-
-  const handleUniversityChange = (rawVal: string) => {
-    const nextUniId = rawVal === '' ? '' : Number(rawVal);
-    setSelectedUniId(nextUniId);
-    setSelectedGuestId('');
-    setActiveResult(null);
-    if (lookupError) setLookupError('');
-  };
 
   const handleTeamChange = (rawVal: string) => {
     const nextGuestId = rawVal === '' ? '' : Number(rawVal);
@@ -114,18 +136,18 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
 
   const handleLookupSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (selectedUniId === '') {
-      setLookupError('Please select your University first.');
-      setActiveResult(null);
-      return;
-    }
     if (typeof selectedGuestId !== 'number') {
       setLookupError('Please select your Team before viewing your room and schedule.');
       setActiveResult(null);
       return;
     }
     setLookupError('');
-    const res = lookupGuestDashboard(selectedGuestId, selectedRole, selectedGender);
+    const res = lookupGuestDashboard(
+      selectedGuestId,
+      selectedRole,
+      selectedGender,
+      lockedUniId
+    );
     setActiveResult(res);
   };
 
@@ -135,7 +157,8 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
       const res = lookupGuestDashboard(
         activeResult.guest.guest_id,
         nextRole,
-        activeResult.selectedGender
+        activeResult.selectedGender,
+        lockedUniId
       );
       setActiveResult(res);
     }
@@ -147,55 +170,67 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
       const res = lookupGuestDashboard(
         activeResult.guest.guest_id,
         activeResult.selectedRole,
-        nextGender
+        nextGender,
+        lockedUniId
       );
       setActiveResult(res);
     }
   };
 
-  const handleCopySql = async () => {
-    if (!activeResult) return;
-    try {
-      await navigator.clipboard.writeText(activeResult.executedSql);
-      setCopiedSql(true);
-      setTimeout(() => setCopiedSql(false), 1800);
-    } catch {
-      // Ignore clipboard rejection
-    }
-  };
-
   return (
     <div className="space-y-8">
-      {/* Hero Banner with BAUST Campus Background & High-Contrast Overlay */}
+      {/* Hero Banner with Logged-in University Campus Background & Name */}
       <div className="relative overflow-hidden rounded-2xl bg-slate-900 p-6 text-white shadow-sm sm:p-8">
         <img
-          src={CAMPUS_IMAGE_URL}
-          alt="BAUST campus academic building"
-          className="absolute inset-0 h-full w-full object-cover object-[50%_28%]"
+          src={activeHeroImageUrl}
+          alt={`${bannerUniName} campus`}
+          referrerPolicy="no-referrer"
+          onError={() => {
+            if (!heroImageFailed && bannerFirebaseImageUrl) {
+              setHeroImageFailed(true);
+            }
+          }}
+          className="absolute inset-0 h-full w-full object-cover object-center"
         />
         <div
           aria-hidden="true"
-          className="absolute inset-0 bg-gradient-to-r from-slate-950/75 via-slate-900/50 to-slate-950/35"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-3/4 bg-gradient-to-t from-black/60 via-black/20 to-transparent"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 left-0 w-2/3 bg-gradient-to-r from-black/45 via-black/15 to-transparent"
         />
         <div className="relative z-10 flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
           <div>
-            <p className="inline-flex items-center gap-1.5 rounded-md border border-white/25 bg-slate-950/45 px-2.5 py-1 text-xs font-semibold text-white backdrop-blur-xs">
-              Welcome to Our Campus
-            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-blue-300/35 bg-[#2563EB]/90 px-2.5 py-1 text-xs font-semibold text-white shadow-xs backdrop-blur-xs">
+                {portalSession.role === 'Teacher' ? (
+                  <UserCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <GraduationCap className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span>{portalSession.role ?? 'Guest Portal'}</span>
+              </span>
+              {bannerUniCode && (
+                <span className="inline-flex items-center rounded-md border border-white/25 bg-slate-950/45 px-2.5 py-1 font-mono text-xs font-semibold text-white backdrop-blur-xs">
+                  {bannerUniCode}
+                </span>
+              )}
+            </div>
             <h1 className="font-display mt-3 text-2xl font-bold tracking-tight text-white drop-shadow-xs sm:text-4xl">
-              Find Your Stay &amp; Event Guide
+              {bannerUniName}
             </h1>
             <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-100 drop-shadow-xs sm:text-base">
-              Choose your university, team, and gender to check your room details, campus
-              directions, and today&apos;s schedule.
+              Find Your Stay &amp; Event Guide — Choose your team, role, and gender below to check
+              your room details, campus directions, and today&apos;s schedule.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3 text-xs font-medium text-white tabular-nums shrink-0">
             <span className="rounded-lg border border-white/25 bg-slate-950/45 px-3 py-1.5 backdrop-blur-xs">
-              {db.universities.length} Universities
+              Locked: {portalSession.email}
             </span>
             <span className="rounded-lg border border-white/25 bg-slate-950/45 px-3 py-1.5 backdrop-blur-xs">
-              {db.guestsTeams.length} Teams
+              {matchingTeams.length} {bannerUniCode ? `${bannerUniCode} ` : ''}Teams
             </span>
           </div>
         </div>
@@ -216,30 +251,7 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
           </p>
 
           <form onSubmit={handleLookupSubmit} className="mt-5 space-y-4">
-            {/* 1. University Select */}
-            <div>
-              <label
-                htmlFor="lookup-uni"
-                className="block text-xs font-semibold text-slate-700"
-              >
-                University
-              </label>
-              <select
-                id="lookup-uni"
-                value={selectedUniId}
-                onChange={(e) => handleUniversityChange(e.target.value)}
-                className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-              >
-                <option value="">Select University</option>
-                {db.universities.map((u) => (
-                  <option key={u.uni_id} value={u.uni_id}>
-                    {u.short_code} — {u.uni_name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* 2. Team Name Select (Plain Clean Team Names) */}
+            {/* 1. Team Name Select (Filtered by logged-in University) */}
             <div>
               <div className="flex items-center justify-between">
                 <label
@@ -249,20 +261,22 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                   Team Name
                 </label>
                 <span className="text-xs text-slate-500 tabular-nums">
-                  {selectedUniId === '' ? 'Pick university' : `${matchingTeams.length} teams`}
+                  {matchingTeams.length} teams
                 </span>
               </div>
               <select
                 id="lookup-team"
                 value={selectedGuestId}
                 onChange={(e) => handleTeamChange(e.target.value)}
-                disabled={selectedUniId === '' || matchingTeams.length === 0}
+                disabled={matchingTeams.length === 0}
                 className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20"
               >
                 <option value="">
-                  {selectedUniId !== '' && matchingTeams.length === 0
-                    ? 'No team listed for this university'
-                    : 'Select Team'}
+                  {isLoading
+                    ? 'Loading teams from Firebase...'
+                    : matchingTeams.length === 0
+                      ? 'No team listed for this university'
+                      : 'Select Team'}
                 </option>
                 {matchingTeams.map((team) => (
                   <option key={team.guest_id} value={team.guest_id}>
@@ -346,26 +360,27 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
         <section aria-label="Guest Dashboard" className="lg:col-span-8">
           {!activeResult ? (
             <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
-              <div className="relative h-64 w-full bg-slate-900 sm:h-80">
-                {!imageFailed ? (
-                  <img
-                    src={CAMPUS_IMAGE_URL}
-                    alt="BAUST university campus building and landscaped garden"
-                    referrerPolicy="no-referrer"
-                    onError={() => setImageFailed(true)}
-                    className="h-full w-full object-cover"
-                  />
-                ) : (
-                  <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-blue-900 to-teal-800">
-                    <Building2 className="h-14 w-14 text-blue-200" aria-hidden="true" />
-                  </div>
-                )}
+              <div className="relative h-64 w-full bg-slate-100 sm:h-80">
+                <img
+                  src={activeCardImageUrl}
+                  alt={`${cardUniName} campus`}
+                  referrerPolicy="no-referrer"
+                  onError={() => {
+                    if (!cardImageFailed && cardFirebaseImageUrl) {
+                      setCardImageFailed(true);
+                    }
+                  }}
+                  className="h-full w-full object-cover"
+                />
                 <div
                   aria-hidden="true"
-                  className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-900/45 to-transparent"
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-2/5 bg-gradient-to-t from-black/55 via-black/15 to-transparent"
                 />
                 <div className="absolute inset-x-0 bottom-0 p-6 sm:p-8">
-                  <h2 className="font-display max-w-xl text-xl font-bold text-white drop-shadow-xs sm:text-2xl">
+                  <p className="text-xs font-semibold text-white/95 drop-shadow-xs">
+                    {cardUniName}
+                  </p>
+                  <h2 className="font-display mt-1 max-w-xl text-xl font-bold text-white drop-shadow-xs sm:text-2xl">
                     Pick your team to view your room and event timings.
                   </h2>
                 </div>
@@ -631,9 +646,9 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                         No {activeResult.selectedGender} {activeResult.selectedRole} Room Listed Yet
                       </h3>
                       <p className="mt-1 text-xs text-amber-900">
-                        {isOrganizerUnlocked
-                          ? `No Accommodation row found for (${activeResult.university.short_code}, ${activeResult.selectedRole}, ${activeResult.selectedGender}).`
-                          : `We haven't posted the ${activeResult.selectedGender} ${activeResult.selectedRole.toLowerCase()} room for this team yet. Please check with the Guest Desk at the Main Gate.`}
+                        We haven&apos;t posted the {activeResult.selectedGender}{' '}
+                        {activeResult.selectedRole.toLowerCase()} room for this team yet. Please
+                        check with the Guest Desk at the Main Gate.
                       </p>
                     </div>
 
@@ -672,17 +687,6 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                       </div>
                     </div>
                   </div>
-
-                  {isOrganizerUnlocked && (
-                    <button
-                      type="button"
-                      onClick={onNavigateToAdmin}
-                      className="mt-3 inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#2563EB] px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700"
-                    >
-                      <span>Assign Room in Admin Panel</span>
-                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
-                  )}
                 </div>
               )}
 
@@ -767,55 +771,6 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                 </div>
               </div>
 
-              {/* Collapsible Viva SQL Query Inspector (Visible in Organizer / Viva Mode) */}
-              {isOrganizerUnlocked && (
-                <div className="rounded-2xl border border-slate-200 bg-white shadow-xs">
-                  <button
-                    type="button"
-                    onClick={() => setShowSqlInspector((prev) => !prev)}
-                    className="flex min-h-[44px] w-full items-center justify-between px-5 py-3 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                  >
-                    <span className="flex items-center gap-2">
-                      <Code2 className="h-4 w-4 text-[#2563EB]" aria-hidden="true" />
-                      <span>View PostgreSQL Query Used</span>
-                    </span>
-                    {showSqlInspector ? (
-                      <ChevronUp className="h-4 w-4 text-slate-400" aria-hidden="true" />
-                    ) : (
-                      <ChevronDown className="h-4 w-4 text-slate-400" aria-hidden="true" />
-                    )}
-                  </button>
-                  {showSqlInspector && (
-                    <div className="border-t border-slate-200 bg-slate-950 p-4 sm:p-5 rounded-b-2xl">
-                      <div className="mb-2 flex items-center justify-between">
-                        <span className="font-mono text-[11px] text-slate-400">
-                          PostgreSQL JOIN Query
-                        </span>
-                        <button
-                          type="button"
-                          onClick={handleCopySql}
-                          className="inline-flex min-h-[32px] items-center gap-1.5 rounded-md bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700"
-                        >
-                          {copiedSql ? (
-                            <>
-                              <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-                              <span>Copied</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>Copy SQL</span>
-                            </>
-                          )}
-                        </button>
-                      </div>
-                      <pre className="overflow-x-auto font-mono text-xs leading-relaxed text-slate-100">
-                        <code>{activeResult.executedSql}</code>
-                      </pre>
-                    </div>
-                  )}
-                </div>
-              )}
             </div>
           )}
         </section>
