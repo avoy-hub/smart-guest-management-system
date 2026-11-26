@@ -47,7 +47,7 @@ export const PresentationAutoLoginPanel: React.FC<PresentationAutoLoginPanelProp
         setPanelError(lockRes.error);
         return;
       }
-      onAutoGuestLogin({ email: lockRes.record.email, university: targetUni });
+      onAutoGuestLogin({ email: lockRes.record.email || demoEmail, university: targetUni });
     } catch (err) {
       setPanelError(
         err instanceof Error ? err.message : 'Unable to complete auto-login.'

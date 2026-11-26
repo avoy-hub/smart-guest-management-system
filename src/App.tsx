@@ -4,9 +4,9 @@
  */
 
 import { useEffect, useState } from 'react';
-import { ShieldCheck } from 'lucide-react';
 import { AdminLoginModal } from './components/AdminLoginModal';
 import { AdminPanelView } from './components/AdminPanelView';
+import { AdminTableTab, AdminTopNav } from './components/AdminTopNav';
 import { GuestLookupView } from './components/GuestLookupView';
 import { LoginGateScreen, LoginGateSubmitPayload } from './components/LoginGateScreen';
 import { LogoutConfirmModal } from './components/LogoutConfirmModal';
@@ -45,16 +45,20 @@ function readStoredPortalSession(): PortalSession | null {
     const raw = window.localStorage.getItem(PORTAL_SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Record<string, unknown> | null;
-    if (!parsed || typeof parsed !== 'object' || typeof parsed.email !== 'string' || !parsed.email.trim()) {
+    if (!parsed || typeof parsed !== 'object') {
       return null;
     }
 
     if (parsed.mode === 'admin') {
       return {
         mode: 'admin',
-        email: parsed.email.trim(),
+        email: typeof parsed.email === 'string' ? parsed.email.trim() : '',
         loggedInAt: typeof parsed.loggedInAt === 'string' ? parsed.loggedInAt : '',
       };
+    }
+
+    if (typeof parsed.email !== 'string' || !parsed.email.trim()) {
+      return null;
     }
 
     if (
@@ -92,6 +96,8 @@ export default function App() {
   );
   const [isShowingStartScreen, setIsShowingStartScreen] = useState(false);
   const [activeTab, setActiveTab] = useState<ActiveTab>('lookup');
+  const [activeAdminTable, setActiveAdminTable] = useState<AdminTableTab>('universities');
+  const [showAdminClearAllModal, setShowAdminClearAllModal] = useState(false);
   const [showAdminLoginModal, setShowAdminLoginModal] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [showLogoutNotice, setShowLogoutNotice] = useState(false);
@@ -156,9 +162,14 @@ export default function App() {
   } = useRelationalDatabase();
 
   const handlePortalLogin = ({ email, university }: LoginGateSubmitPayload) => {
+    const codeSlug = (university.short_code || `uni${university.uni_id}`)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '');
+    const safeEmail =
+      email.trim().toLowerCase() || `demo.${codeSlug || university.uni_id}@presentation.guest`;
     const session: GuestPortalSession = {
       mode: 'guest',
-      email,
+      email: safeEmail,
       uniId: university.uni_id,
       lockedUniId: university.uni_id,
       uniName: university.uni_name,
@@ -209,6 +220,7 @@ export default function App() {
 
   const handleConfirmLogout = () => {
     setShowLogoutConfirm(false);
+    setShowAdminClearAllModal(false);
     setIsShowingStartScreen(false);
     setActiveTab('lookup');
     try {
@@ -230,7 +242,13 @@ export default function App() {
           activeSession={portalSession}
           onResumeSession={handleResumeSession}
           onLogin={handlePortalLogin}
-          onOpenAdminLogin={() => setShowAdminLoginModal(true)}
+          onOpenAdminLogin={() => {
+            if (portalSession?.mode === 'admin') {
+              handleResumeSession();
+            } else {
+              setShowAdminLoginModal(true);
+            }
+          }}
           logoutNotice={showLogoutNotice}
           onDismissLogoutNotice={() => setShowLogoutNotice(false)}
         />
@@ -246,34 +264,32 @@ export default function App() {
   if (portalSession.mode === 'admin') {
     return (
       <div className="min-h-screen bg-[#F8FAFC] text-slate-900 pb-12">
-        <header className="sticky top-0 z-40 border-b border-slate-200/90 bg-white/95 backdrop-blur-md">
-          <div
-            aria-hidden="true"
-            className="h-1 w-full bg-gradient-to-r from-[#2563EB] via-blue-500 to-teal-500"
-          />
-          <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
-            <div className="flex items-center gap-3">
-              <span className="font-display text-base sm:text-lg font-bold tracking-tight bg-gradient-to-r from-blue-700 to-teal-600 bg-clip-text text-transparent whitespace-nowrap">
-                CampusGuest
-              </span>
-              <span className="inline-flex items-center gap-1.5 rounded-md bg-blue-50 px-2.5 py-1 text-xs font-semibold text-[#2563EB]">
-                <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>Organizer Console</span>
-              </span>
-            </div>
-            <span className="hidden text-xs font-medium text-slate-500 sm:inline">
-              {portalSession.email}
-            </span>
-          </div>
-        </header>
+        <AdminTopNav
+          adminEmail={portalSession.email}
+          activeTable={activeAdminTable}
+          onSelectTable={setActiveAdminTable}
+          counts={{
+            universities: db.universities.length,
+            guests: db.guestsTeams.length,
+            accommodation: db.accommodations.length,
+            meals: db.meals.length,
+            events: db.eventsSchedule.length,
+          }}
+          onClearAllData={() => setShowAdminClearAllModal(true)}
+          onBack={handleNavigateBackToStart}
+          onLogout={handleRequestLogout}
+        />
 
         <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
           <AdminPanelView
             db={db}
             isLoading={isLoading}
             dbError={dbError}
-            onBack={handleNavigateBackToStart}
-            onLock={handleRequestLogout}
+            activeTable={activeAdminTable}
+            onSelectTable={setActiveAdminTable}
+            showClearAllModal={showAdminClearAllModal}
+            onOpenClearAllModal={() => setShowAdminClearAllModal(true)}
+            onCloseClearAllModal={() => setShowAdminClearAllModal(false)}
             onClearAllData={clearAllEventData}
             createUniversity={createUniversity}
             updateUniversity={updateUniversity}
@@ -294,7 +310,7 @@ export default function App() {
         </main>
 
         <footer className="mx-auto mt-8 max-w-7xl border-t border-slate-200 px-4 pt-6 text-xs text-slate-500 sm:px-6 lg:px-8">
-          <span>University Guest Management System · Organizer Console</span>
+          <span>University Guest Management System · Admin Database Manager</span>
         </footer>
 
         <LogoutConfirmModal

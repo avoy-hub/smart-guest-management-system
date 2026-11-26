@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircle, Eye, EyeOff, Mail, ShieldCheck, X } from 'lucide-react';
+import { AlertCircle, Eye, EyeOff, Mail, ShieldCheck, X, Zap } from 'lucide-react';
 
 interface AdminLoginModalProps {
   isOpen: boolean;
@@ -56,6 +56,11 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     onSuccess(trimmedEmail);
   };
 
+  const handleAutoLogin = () => {
+    setError('');
+    onSuccess('');
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
@@ -81,7 +86,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                 Admin Login
               </h2>
               <p className="text-xs text-slate-500">
-                Organizer Console — Admin Database Manager
+                Admin Database Manager
               </p>
             </div>
           </div>
@@ -172,13 +177,21 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
             </div>
           )}
 
-          <div className="flex items-center gap-2 pt-1">
+          <div className="flex flex-wrap items-center gap-2 pt-1">
             <button
               type="submit"
-              className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#2563EB] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB]"
+              className="inline-flex min-h-[44px] min-w-[110px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#2563EB] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB]"
             >
               <ShieldCheck className="h-4 w-4" aria-hidden="true" />
               <span>Login</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleAutoLogin}
+              className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs font-semibold text-[#2563EB] transition-colors hover:bg-blue-100 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB]"
+            >
+              <Zap className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Auto Login</span>
             </button>
             <button
               type="button"

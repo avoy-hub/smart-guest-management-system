@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
-  ArrowRight,
   CheckCircle2,
   GraduationCap,
   KeyRound,
@@ -23,6 +22,7 @@ import {
   normalizeEmail,
 } from '../db/lockedEmails';
 import { University } from '../db/types';
+import { sendVerificationPinEmail } from '../utils/emailPinService';
 import { PresentationAutoLoginPanel } from './PresentationAutoLoginPanel';
 
 export interface LoginGateSubmitPayload {
@@ -68,9 +68,16 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
   const [error, setError] = useState('');
   const [isCheckingLock, setIsCheckingLock] = useState(false);
 
+  const isMatchingActiveGuestSession =
+    activeSession?.mode === 'guest' &&
+    selectedUniId !== '' &&
+    selectedUniId === activeSession.lockedUniId &&
+    normalizeEmail(email) === normalizeEmail(activeSession.email);
+
   const [pendingChallenge, setPendingChallenge] = useState<PendingPinChallenge | null>(null);
   const [pinInput, setPinInput] = useState('');
   const [isVerifyingPin, setIsVerifyingPin] = useState(false);
+  const [resendNotice, setResendNotice] = useState('');
   const pinInputRef = useRef<HTMLInputElement>(null);
 
   // Clear selection if chosen university was removed in Firebase
@@ -121,6 +128,7 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
 
     setIsCheckingLock(true);
     setError('');
+    setResendNotice('');
     try {
       const lockCheck = await checkEmailLockForUniversity(normalized, targetUni.uni_id);
 
@@ -137,6 +145,22 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
       }
 
       const generatedPin = generateFourDigitPin();
+      const emailRes = await sendVerificationPinEmail({
+        toEmail: normalized,
+        pinCode: generatedPin,
+        universityName: targetUni.uni_name,
+      });
+
+      if (!emailRes.ok) {
+        setError(emailRes.error);
+        return;
+      }
+
+      const isResend =
+        pendingChallenge !== null &&
+        pendingChallenge.email === normalized &&
+        pendingChallenge.university.uni_id === targetUni.uni_id;
+
       setPendingChallenge({
         email: normalized,
         university: targetUni,
@@ -145,6 +169,9 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
         expiresAt: Date.now() + PIN_TTL_MS,
       });
       setPinInput('');
+      if (isResend) {
+        setResendNotice(`A new 4-digit PIN has been sent to ${normalized}.`);
+      }
     } catch (err) {
       setError(
         err instanceof Error
@@ -263,39 +290,6 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
           </div>
         </div>
 
-        {activeSession && onResumeSession && !pendingChallenge && (
-          <div className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50/90 p-3.5">
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <p className="flex items-center gap-1.5 text-xs font-bold text-emerald-900">
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#059669]" aria-hidden="true" />
-                  <span>Verified Session Active</span>
-                </p>
-                <p className="mt-1 truncate text-xs font-semibold text-slate-900">
-                  {activeSession.mode === 'admin'
-                    ? 'Organizer Console (Admin)'
-                    : `${activeSession.uniShortCode ? `${activeSession.uniShortCode} — ` : ''}${activeSession.uniName}`}
-                </p>
-                <p className="truncate font-mono text-[11px] text-slate-600">
-                  {activeSession.email}
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onResumeSession}
-              className="mt-3 inline-flex min-h-[40px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#059669] px-3.5 py-2 text-xs font-semibold text-white shadow-2xs transition-colors hover:bg-emerald-700"
-            >
-              <span>
-                {activeSession.mode === 'admin'
-                  ? 'Return to Organizer Console'
-                  : `Continue to ${activeSession.uniShortCode || activeSession.uniName}`}
-              </span>
-              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-          </div>
-        )}
-
         {!pendingChallenge ? (
           /* Step 1: University Selection + Personal Email + /Locked_Emails Check */
           <form onSubmit={(e) => void handleRequestPinSubmit(e)} noValidate className="mt-6 space-y-4">
@@ -391,6 +385,11 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                   <span>Checking Email Lock &amp; Sending PIN...</span>
                 </>
+              ) : isMatchingActiveGuestSession ? (
+                <>
+                  <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                  <span>Continue to Portal</span>
+                </>
               ) : (
                 <>
                   <KeyRound className="h-4 w-4" aria-hidden="true" />
@@ -421,20 +420,19 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
               </p>
             </div>
 
-            {/* Sent PIN Preview Banner */}
+            {/* Inbox Check Status Banner (Never reveal the PIN on screen) */}
             <div
               role="status"
-              className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5"
+              className="flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-3 text-xs text-emerald-950"
             >
-              <div className="text-xs text-emerald-950">
-                <p className="font-semibold">4-Digit Verification PIN Sent</p>
-                <p className="mt-0.5 text-[11px] text-emerald-800">
-                  Enter this code below to verify &amp; lock your email:
+              <Mail className="mt-0.5 h-4 w-4 shrink-0 text-[#059669]" aria-hidden="true" />
+              <div>
+                <p className="font-semibold">Verification PIN Sent to Your Email</p>
+                <p className="mt-0.5 leading-relaxed text-emerald-900">
+                  {resendNotice ||
+                    `Please check the inbox (and spam folder) for ${pendingChallenge.email} to retrieve your 4-digit PIN.`}
                 </p>
               </div>
-              <span className="rounded-lg border border-emerald-300 bg-white px-3 py-1 font-mono text-base font-extrabold tracking-[0.2em] text-emerald-700 shadow-2xs tabular-nums">
-                {pendingChallenge.generatedPin}
-              </span>
             </div>
 
             <div>
@@ -496,9 +494,10 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
                 onClick={() => {
                   setPendingChallenge(null);
                   setPinInput('');
+                  setResendNotice('');
                   setError('');
                 }}
-                className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
               >
                 <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Change Email / Uni</span>
@@ -510,10 +509,14 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
                 onClick={() =>
                   void startPinChallenge(pendingChallenge.university, pendingChallenge.email)
                 }
-                className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[#2563EB] hover:bg-blue-50"
+                className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[#2563EB] hover:bg-blue-50 disabled:opacity-50"
               >
-                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Resend PIN</span>
+                {isCheckingLock ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>{isCheckingLock ? 'Sending...' : 'Resend PIN'}</span>
               </button>
             </div>
           </form>

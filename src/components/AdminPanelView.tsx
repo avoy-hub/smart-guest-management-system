@@ -1,16 +1,15 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
-  AlertTriangle,
-  ArrowLeft,
   CheckCircle2,
   Loader2,
-  LogOut,
   Pencil,
   Plus,
   Trash2,
   X,
 } from 'lucide-react';
+import { AdminTableTab } from './AdminTopNav';
+import { TypedDeleteConfirmModal } from './TypedDeleteConfirmModal';
 import {
   Accommodation,
   AccommodationGender,
@@ -31,14 +30,15 @@ import {
   resolveUniversityDisplayImage,
 } from '../utils/universityImageFetcher';
 
-type AdminTableTab = 'universities' | 'guests' | 'accommodation' | 'meals' | 'events';
-
 interface AdminPanelViewProps {
   db: DatabaseState;
   isLoading?: boolean;
   dbError?: string | null;
-  onBack?: () => void;
-  onLock: () => void;
+  activeTable?: AdminTableTab;
+  onSelectTable?: (tab: AdminTableTab) => void;
+  showClearAllModal?: boolean;
+  onOpenClearAllModal?: () => void;
+  onCloseClearAllModal?: () => void;
   onClearAllData: () => Promise<DbActionResult>;
   createUniversity: (p: {
     uni_name: string;
@@ -66,8 +66,11 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   db,
   isLoading = false,
   dbError = null,
-  onBack,
-  onLock,
+  activeTable: controlledTable,
+  onSelectTable,
+  showClearAllModal: controlledClearAllModal,
+  onOpenClearAllModal,
+  onCloseClearAllModal,
   onClearAllData,
   createUniversity,
   updateUniversity,
@@ -85,9 +88,32 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   updateEvent,
   deleteEvent,
 }) => {
-  const [activeTable, setActiveTable] = useState<AdminTableTab>('universities');
+  const [internalTable, setInternalTable] = useState<AdminTableTab>('universities');
+  const activeTable = controlledTable ?? internalTable;
+  const setActiveTable = (nextTab: AdminTableTab) => {
+    if (onSelectTable) {
+      onSelectTable(nextTab);
+    } else {
+      setInternalTable(nextTab);
+    }
+  };
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-  const [showClearAllModal, setShowClearAllModal] = useState(false);
+  const [internalClearAllModal, setInternalClearAllModal] = useState(false);
+  const showClearAllModal = controlledClearAllModal ?? internalClearAllModal;
+  const openClearAllModal = () => {
+    if (onOpenClearAllModal) {
+      onOpenClearAllModal();
+    } else {
+      setInternalClearAllModal(true);
+    }
+  };
+  const closeClearAllModal = () => {
+    if (onCloseClearAllModal) {
+      onCloseClearAllModal();
+    } else {
+      setInternalClearAllModal(false);
+    }
+  };
   const [isClearingAll, setIsClearingAll] = useState(false);
   const [pendingUniDelete, setPendingUniDelete] = useState<{
     uni: University;
@@ -97,6 +123,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const [pendingRowDelete, setPendingRowDelete] = useState<{
     rowKey: string;
     recordSummary: string;
+    requiredPhrase: string;
     extraWarning?: string;
     action: () => Promise<DbActionResult>;
     successMsg: string;
@@ -175,6 +202,11 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     setEditingEventId(null);
   };
 
+  useEffect(() => {
+    closeForm();
+    setFeedback(null);
+  }, [activeTable]);
+
   const handleActionResult = async (
     resPromise: Promise<DbActionResult<unknown>> | DbActionResult<unknown>,
     successMsg: string
@@ -234,7 +266,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     setIsClearingAll(true);
     try {
       const res = await onClearAllData();
-      setShowClearAllModal(false);
+      closeClearAllModal();
       if (res.ok) {
         closeForm();
         setFeedback({
@@ -376,10 +408,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       {/* Header & Top Controls */}
       <div className="flex flex-col gap-4 border-b border-slate-200 pb-6 md:flex-row md:items-end md:justify-between">
         <div>
-          <p className="text-xs font-semibold text-[#2563EB]">
-            Organizer Console
-          </p>
-          <h1 className="font-display mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
+          <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
             Admin Database Manager
           </h1>
           <p className="mt-1 text-sm text-slate-600">
@@ -391,31 +420,11 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => setShowClearAllModal(true)}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100 whitespace-nowrap"
+            onClick={openClearAllModal}
+            className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100 whitespace-nowrap"
           >
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Clear All Event Data</span>
-          </button>
-
-          {onBack && (
-            <button
-              type="button"
-              onClick={onBack}
-              className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 whitespace-nowrap"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Back</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={onLock}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-red-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-red-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600 whitespace-nowrap"
-          >
-            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Logout</span>
           </button>
         </div>
       </div>
@@ -1412,6 +1421,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                               setPendingRowDelete({
                                 rowKey: `guest-${g.guest_id}`,
                                 recordSummary: `Team "${g.team_name}" (${getUniCode(g.uni_id)})`,
+                                requiredPhrase: 'I want to delete my team',
                                 extraWarning:
                                   overrideAccCount > 0
                                     ? `This will also remove ${overrideAccCount} team-specific accommodation override record(s).`
@@ -1508,6 +1518,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                               setPendingRowDelete({
                                 rowKey: `acc-${a.acc_id}`,
                                 recordSummary: `${getUniCode(a.uni_id)} · ${a.role} · ${a.gender} Wing (${a.rest_room} / ${a.night_room})`,
+                                requiredPhrase: 'I want to delete my accommodation',
                                 action: () => deleteAccommodation(a.acc_id),
                                 successMsg: `DELETE FROM Accommodation WHERE acc_id=${a.acc_id};`,
                               })
@@ -1570,6 +1581,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                               setPendingRowDelete({
                                 rowKey: `meal-${m.meal_id}`,
                                 recordSummary: `${m.meal_type} (${m.meal_time}) · ${m.building_name}`,
+                                requiredPhrase: 'I want to delete my meal',
                                 action: () => deleteMeal(m.meal_id),
                                 successMsg: `DELETE FROM Meals WHERE meal_id=${m.meal_id};`,
                               })
@@ -1638,6 +1650,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                               setPendingRowDelete({
                                 rowKey: `event-${ev.event_id}`,
                                 recordSummary: `${ev.event_title} (${ev.event_type} · ${ev.start_time})`,
+                                requiredPhrase: 'I want to delete my event',
                                 action: () => deleteEvent(ev.event_id),
                                 successMsg: `DELETE FROM Events_Schedule WHERE event_id=${ev.event_id};`,
                               })
@@ -1659,195 +1672,91 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       </div>
 
       {/* University Delete Confirmation Modal */}
-      {pendingUniDelete && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
-          onClick={() => !deletingKey && setPendingUniDelete(null)}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="uni-delete-modal-title"
-        >
-          <div
-            className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-rose-100 text-rose-600">
-                <AlertTriangle className="h-5 w-5" aria-hidden="true" />
-              </div>
-              <div className="flex-1">
-                <h2
-                  id="uni-delete-modal-title"
-                  className="font-display text-base font-bold text-slate-900"
-                >
-                  Are you sure you want to delete this?
-                </h2>
-                <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                  {pendingUniDelete.teamCount > 0 || pendingUniDelete.accCount > 0 ? (
-                    <>
-                      <strong className="text-slate-900">
-                        {pendingUniDelete.uni.uni_name} ({pendingUniDelete.uni.short_code})
-                      </strong>{' '}
-                      currently has{' '}
-                      <strong className="text-rose-700">
-                        {pendingUniDelete.teamCount} linked team(s)
-                      </strong>{' '}
-                      and{' '}
-                      <strong className="text-rose-700">
-                        {pendingUniDelete.accCount} accommodation record(s)
-                      </strong>
-                      . Confirming will delete this university and its linked records from Firebase.
-                    </>
-                  ) : (
-                    <>
-                      This will permanently remove{' '}
-                      <strong className="text-slate-900">
-                        {pendingUniDelete.uni.uni_name} ({pendingUniDelete.uni.short_code})
-                      </strong>{' '}
-                      from Firebase Realtime Database.
-                    </>
-                  )}
-                </p>
-              </div>
-            </div>
-
-            <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
-              <button
-                type="button"
-                disabled={deletingKey === `uni-${pendingUniDelete.uni.uni_id}`}
-                onClick={() => setPendingUniDelete(null)}
-                className="min-h-[40px] rounded-lg border border-slate-200 px-5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-              >
-                No
-              </button>
-              <button
-                type="button"
-                disabled={deletingKey === `uni-${pendingUniDelete.uni.uni_id}`}
-                onClick={handleConfirmUniversityDelete}
-                className="min-h-[40px] rounded-lg bg-rose-600 px-5 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
-              >
-                {deletingKey === `uni-${pendingUniDelete.uni.uni_id}` ? 'Deleting...' : 'Yes'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <TypedDeleteConfirmModal
+        isOpen={pendingUniDelete !== null}
+        title="Are you sure you want to delete this?"
+        requiredPhrase="I want to delete my university"
+        isDeleting={
+          pendingUniDelete !== null && deletingKey === `uni-${pendingUniDelete.uni.uni_id}`
+        }
+        onCancel={() => !deletingKey && setPendingUniDelete(null)}
+        onConfirm={handleConfirmUniversityDelete}
+        description={
+          pendingUniDelete &&
+          (pendingUniDelete.teamCount > 0 || pendingUniDelete.accCount > 0 ? (
+            <>
+              <strong className="text-slate-900">
+                {pendingUniDelete.uni.uni_name} ({pendingUniDelete.uni.short_code})
+              </strong>{' '}
+              currently has{' '}
+              <strong className="text-rose-700">
+                {pendingUniDelete.teamCount} linked team(s)
+              </strong>{' '}
+              and{' '}
+              <strong className="text-rose-700">
+                {pendingUniDelete.accCount} accommodation record(s)
+              </strong>
+              . Deleting this university will also delete all related teams, accommodation, meals,
+              and events associated with that university from Firebase Realtime Database.
+            </>
+          ) : (
+            <>
+              Deleting{' '}
+              <strong className="text-slate-900">
+                {pendingUniDelete.uni.uni_name} ({pendingUniDelete.uni.short_code})
+              </strong>{' '}
+              will also delete all related teams, accommodation, meals, and events associated with
+              that university from Firebase Realtime Database.
+            </>
+          ))
+        }
+      />
 
       {/* Row Delete Confirmation Modal (Guests_Teams, Accommodation, Meals, Events_Schedule) */}
-      {pendingRowDelete && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
-          onClick={() => !deletingKey && setPendingRowDelete(null)}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="row-delete-modal-title"
-        >
-          <div
-            className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-rose-100 text-rose-600">
-                <AlertTriangle className="h-5 w-5" aria-hidden="true" />
-              </div>
-              <div className="flex-1">
-                <h2
-                  id="row-delete-modal-title"
-                  className="font-display text-base font-bold text-slate-900"
-                >
-                  Are you sure you want to delete this?
-                </h2>
-                <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                  Selected record:{' '}
-                  <strong className="text-slate-900">{pendingRowDelete.recordSummary}</strong>.
-                  {pendingRowDelete.extraWarning ? (
-                    <span className="mt-1 block text-rose-700">{pendingRowDelete.extraWarning}</span>
-                  ) : (
-                    ' This action cannot be undone.'
-                  )}
-                </p>
-              </div>
-            </div>
-
-            <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
-              <button
-                type="button"
-                disabled={deletingKey === pendingRowDelete.rowKey}
-                onClick={() => setPendingRowDelete(null)}
-                className="min-h-[40px] rounded-lg border border-slate-200 px-5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-              >
-                No
-              </button>
-              <button
-                type="button"
-                disabled={deletingKey === pendingRowDelete.rowKey}
-                onClick={handleConfirmRowDelete}
-                className="min-h-[40px] rounded-lg bg-rose-600 px-5 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
-              >
-                {deletingKey === pendingRowDelete.rowKey ? 'Deleting...' : 'Yes'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <TypedDeleteConfirmModal
+        isOpen={pendingRowDelete !== null}
+        title="Are you sure you want to delete this?"
+        requiredPhrase={pendingRowDelete?.requiredPhrase ?? ''}
+        isDeleting={
+          pendingRowDelete !== null && deletingKey === pendingRowDelete.rowKey
+        }
+        onCancel={() => !deletingKey && setPendingRowDelete(null)}
+        onConfirm={handleConfirmRowDelete}
+        description={
+          pendingRowDelete && (
+            <>
+              Selected record:{' '}
+              <strong className="text-slate-900">{pendingRowDelete.recordSummary}</strong>.
+              {pendingRowDelete.extraWarning ? (
+                <span className="mt-1 block text-rose-700">{pendingRowDelete.extraWarning}</span>
+              ) : (
+                ' This action cannot be undone.'
+              )}
+            </>
+          )
+        }
+      />
 
       {/* Clear All Event Data Confirmation Modal */}
-      {showClearAllModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
-          onClick={() => !isClearingAll && setShowClearAllModal(false)}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="clear-all-modal-title"
-        >
-          <div
-            className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-rose-100 text-rose-600">
-                <AlertTriangle className="h-5 w-5" aria-hidden="true" />
-              </div>
-              <div className="flex-1">
-                <h2
-                  id="clear-all-modal-title"
-                  className="font-display text-base font-bold text-slate-900"
-                >
-                  Are you sure you want to delete all event data?
-                </h2>
-                <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                  This will remove all records from{' '}
-                  <span className="font-mono font-semibold text-slate-800">Universities</span>,{' '}
-                  <span className="font-mono font-semibold text-slate-800">Guests_Teams</span>,{' '}
-                  <span className="font-mono font-semibold text-slate-800">Accommodation</span>,{' '}
-                  <span className="font-mono font-semibold text-slate-800">Meals</span>, and{' '}
-                  <span className="font-mono font-semibold text-slate-800">Events_Schedule</span>{' '}
-                  in Firebase Realtime Database so you can start a new event cleanly.
-                </p>
-              </div>
-            </div>
-
-            <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
-              <button
-                type="button"
-                disabled={isClearingAll}
-                onClick={() => setShowClearAllModal(false)}
-                className="min-h-[40px] rounded-lg border border-slate-200 px-5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-              >
-                No
-              </button>
-              <button
-                type="button"
-                disabled={isClearingAll}
-                onClick={handleConfirmClearAll}
-                className="min-h-[40px] rounded-lg bg-rose-600 px-5 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
-              >
-                {isClearingAll ? 'Deleting...' : 'Yes'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <TypedDeleteConfirmModal
+        isOpen={showClearAllModal}
+        title="Are you sure you want to delete all event data?"
+        requiredPhrase="I want to delete my universities, teams, accommodation, meals, and events"
+        isDeleting={isClearingAll}
+        onCancel={() => !isClearingAll && closeClearAllModal()}
+        onConfirm={handleConfirmClearAll}
+        description={
+          <>
+            This will remove all records from{' '}
+            <span className="font-mono font-semibold text-slate-800">Universities</span>,{' '}
+            <span className="font-mono font-semibold text-slate-800">Guests_Teams</span>,{' '}
+            <span className="font-mono font-semibold text-slate-800">Accommodation</span>,{' '}
+            <span className="font-mono font-semibold text-slate-800">Meals</span>, and{' '}
+            <span className="font-mono font-semibold text-slate-800">Events_Schedule</span> in
+            Firebase Realtime Database so you can start a new event cleanly.
+          </>
+        }
+      />
     </div>
   );
 };

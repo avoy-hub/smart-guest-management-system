@@ -201,7 +201,7 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
           className="pointer-events-none absolute inset-y-0 left-0 w-2/3 bg-gradient-to-r from-black/45 via-black/15 to-transparent"
         />
         <div className="relative z-10 flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-          <div>
+          <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-md border border-blue-300/35 bg-[#2563EB]/90 px-2.5 py-1 text-xs font-semibold text-white shadow-xs backdrop-blur-xs">
                 {portalSession.role === 'Teacher' ? (
@@ -226,10 +226,7 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3 text-xs font-medium text-white tabular-nums shrink-0">
-            <span className="rounded-lg border border-white/25 bg-slate-950/45 px-3 py-1.5 backdrop-blur-xs">
-              Locked: {portalSession.email}
-            </span>
-            <span className="rounded-lg border border-white/25 bg-slate-950/45 px-3 py-1.5 backdrop-blur-xs">
+            <span className="rounded-lg border border-white/25 bg-slate-950/60 px-3 py-1.5 backdrop-blur-xs">
               {matchingTeams.length} {bannerUniCode ? `${bannerUniCode} ` : ''}Teams
             </span>
           </div>
