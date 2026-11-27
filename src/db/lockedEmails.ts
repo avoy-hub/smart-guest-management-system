@@ -1,6 +1,6 @@
 import { get, ref, remove, set, update } from 'firebase/database';
 import { rtdb } from './firebase';
-import { University } from './types';
+import { AccommodationGender, University } from './types';
 
 export const LOCKED_EMAILS_PATH = 'Locked_Emails';
 
@@ -9,6 +9,7 @@ export interface LockedEmailRecord {
   uni_id: number;
   uni_name: string;
   short_code: string;
+  gender?: AccommodationGender;
   lockedAt: string;
   lastVerifiedAt: string;
 }
@@ -60,6 +61,20 @@ export function generateFourDigitPin(): string {
   return String(Math.floor(1000 + Math.random() * 9000));
 }
 
+function normalizeGenderValue(val: unknown): AccommodationGender | undefined {
+  if (typeof val !== 'string') return undefined;
+  const trimmed = val.trim().toLowerCase();
+  if (trimmed === 'male') return 'Male';
+  if (trimmed === 'female') return 'Female';
+  return undefined;
+}
+
+export function formatLockedEmailBanner(record: LockedEmailRecord): string {
+  const uniLabel = record.uni_name || record.short_code || `University #${record.uni_id}`;
+  const genderLabel = record.gender ? ` (${record.gender})` : '';
+  return `This email is permanently locked to ${uniLabel}${genderLabel}.`;
+}
+
 export async function findEmailLockInRtdb(
   email: string
 ): Promise<{ record: LockedEmailRecord; rtdbKey: string } | null> {
@@ -76,6 +91,7 @@ export async function findEmailLockInRtdb(
       const typed = val as Partial<LockedEmailRecord>;
       const recordEmail = typeof typed.email === 'string' ? normalizeEmail(typed.email) : '';
       if (recordEmail === normalized && childSnap.key) {
+        const parsedGender = normalizeGenderValue(typed.gender);
         matched = {
           rtdbKey: childSnap.key,
           record: {
@@ -83,6 +99,7 @@ export async function findEmailLockInRtdb(
             uni_id: Number(typed.uni_id) || 0,
             uni_name: String(typed.uni_name ?? ''),
             short_code: String(typed.short_code ?? ''),
+            ...(parsedGender ? { gender: parsedGender } : {}),
             lockedAt: String(typed.lockedAt ?? ''),
             lastVerifiedAt: String(typed.lastVerifiedAt ?? ''),
           },
@@ -98,7 +115,8 @@ export async function findEmailLockInRtdb(
 
 export async function checkEmailLockForUniversity(
   email: string,
-  targetUniId: number
+  targetUniId: number,
+  targetGender?: AccommodationGender
 ): Promise<EmailLockCheckResult> {
   const normalizedEmail = normalizeEmail(email);
   const existing = await findEmailLockInRtdb(normalizedEmail);
@@ -107,7 +125,13 @@ export async function checkEmailLockForUniversity(
     return { status: 'unlocked', normalizedEmail };
   }
 
-  if (existing.record.uni_id === targetUniId) {
+  const sameUniversity = existing.record.uni_id === targetUniId;
+  const sameGender =
+    !targetGender ||
+    !existing.record.gender ||
+    existing.record.gender === targetGender;
+
+  if (sameUniversity && sameGender) {
     return {
       status: 'locked_same',
       normalizedEmail,
@@ -126,31 +150,34 @@ export async function checkEmailLockForUniversity(
 
 export async function lockEmailToUniversity(
   email: string,
-  university: University
+  university: University,
+  gender: AccommodationGender
 ): Promise<{ ok: true; record: LockedEmailRecord } | { ok: false; error: string }> {
   const normalizedEmail = normalizeEmail(email);
-  const check = await checkEmailLockForUniversity(normalizedEmail, university.uni_id);
+  const check = await checkEmailLockForUniversity(normalizedEmail, university.uni_id, gender);
 
   if (check.status === 'locked_other') {
-    const lockedLabel = check.record.short_code || check.record.uni_name || `University #${check.record.uni_id}`;
     return {
       ok: false,
-      error: `This email (${normalizedEmail}) is already permanently locked to ${lockedLabel}.`,
+      error: formatLockedEmailBanner(check.record),
     };
   }
 
   const now = new Date().toISOString();
 
   if (check.status === 'locked_same') {
+    const resolvedGender = check.record.gender ?? gender;
     const updatedRecord: LockedEmailRecord = {
       ...check.record,
       uni_name: university.uni_name,
       short_code: university.short_code,
+      gender: resolvedGender,
       lastVerifiedAt: now,
     };
     await update(ref(rtdb, `${LOCKED_EMAILS_PATH}/${check.rtdbKey}`), {
       uni_name: updatedRecord.uni_name,
       short_code: updatedRecord.short_code,
+      gender: updatedRecord.gender,
       lastVerifiedAt: updatedRecord.lastVerifiedAt,
     });
     return { ok: true, record: updatedRecord };
@@ -162,6 +189,7 @@ export async function lockEmailToUniversity(
     uni_id: university.uni_id,
     uni_name: university.uni_name,
     short_code: university.short_code,
+    gender,
     lockedAt: now,
     lastVerifiedAt: now,
   };

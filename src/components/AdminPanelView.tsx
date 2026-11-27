@@ -1,7 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
+  Copy,
+  Eye,
+  EyeOff,
+  KeyRound,
   Loader2,
   Pencil,
   Plus,
@@ -43,6 +48,8 @@ interface AdminPanelViewProps {
   createUniversity: (p: {
     uni_name: string;
     short_code?: string;
+    malePasscode: string;
+    femalePasscode: string;
     imageUrl?: string;
     isCustomImage?: boolean;
   }) => Promise<DbActionResult<University>>;
@@ -133,12 +140,16 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   // --- Form States ---
   const [showForm, setShowForm] = useState(false);
 
-  // University Form
+  // University Form & Passcode Display Controls
   const [editingUniId, setEditingUniId] = useState<number | null>(null);
   const [uniName, setUniName] = useState('');
   const [shortCode, setShortCode] = useState('');
+  const [malePasscode, setMalePasscode] = useState('');
+  const [femalePasscode, setFemalePasscode] = useState('');
   const [customPhotoUrl, setCustomPhotoUrl] = useState('');
   const [isSavingUni, setIsSavingUni] = useState(false);
+  const [showUniPasscodes, setShowUniPasscodes] = useState(true);
+  const [copiedPasscodeKey, setCopiedPasscodeKey] = useState<string | null>(null);
 
   // GuestTeam Form
   const [editingGuestId, setEditingGuestId] = useState<number | null>(null);
@@ -195,6 +206,10 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const closeForm = () => {
     setShowForm(false);
     setEditingUniId(null);
+    setUniName('');
+    setShortCode('');
+    setMalePasscode('');
+    setFemalePasscode('');
     setCustomPhotoUrl('');
     setEditingGuestId(null);
     setEditingAccId(null);
@@ -284,6 +299,19 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     }
   };
 
+  const handleCopyPasscode = async (key: string, value: string) => {
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedPasscodeKey(key);
+      setTimeout(() => {
+        setCopiedPasscodeKey((prev) => (prev === key ? null : prev));
+      }, 1800);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  };
+
   // --- Open Create / Edit Helpers ---
   const openCreateForm = () => {
     setFeedback(null);
@@ -291,6 +319,8 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       setEditingUniId(null);
       setUniName('');
       setShortCode('');
+      setMalePasscode('');
+      setFemalePasscode('');
       setCustomPhotoUrl('');
     } else if (activeTable === 'guests') {
       setEditingGuestId(null);
@@ -334,6 +364,8 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     setEditingUniId(u.uni_id);
     setUniName(u.uni_name);
     setShortCode(u.short_code);
+    setMalePasscode(u.malePasscode ?? '');
+    setFemalePasscode(u.femalePasscode ?? '');
     setCustomPhotoUrl(u.imageUrl ?? '');
     setShowForm(true);
   };
@@ -547,11 +579,27 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 e.preventDefault();
                 if (isSavingUni) return;
                 const trimmedName = uniName.trim();
+                const trimmedMalePass = malePasscode.trim();
+                const trimmedFemalePass = femalePasscode.trim();
                 const trimmedCustomPhoto = customPhotoUrl.trim();
                 if (!trimmedName) {
                   setFeedback({
                     type: 'err',
                     text: 'Please enter a University Name.',
+                  });
+                  return;
+                }
+                if (!trimmedMalePass || !trimmedFemalePass) {
+                  setFeedback({
+                    type: 'err',
+                    text: 'Both Male Passcode and Female Passcode are required.',
+                  });
+                  return;
+                }
+                if (trimmedMalePass.toLowerCase() === trimmedFemalePass.toLowerCase()) {
+                  setFeedback({
+                    type: 'err',
+                    text: 'Male Passcode and Female Passcode cannot be identical. Please use two distinct passcodes.',
                   });
                   return;
                 }
@@ -575,25 +623,23 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                         uni_id: editingUniId,
                         uni_name: trimmedName,
                         short_code: shortCode,
+                        malePasscode: trimmedMalePass,
+                        femalePasscode: trimmedFemalePass,
                         imageUrl: resolvedImageUrl ?? '',
                         isCustomImage: hasCustomPhoto,
                       }),
-                      `UPDATE Universities SET uni_name='${trimmedName}'${
-                        resolvedImageUrl ? `, image_url='${resolvedImageUrl}'` : ''
-                      } WHERE uni_id=${editingUniId};`
+                      `UPDATE Universities SET uni_name='${trimmedName}', malePasscode='${trimmedMalePass}', femalePasscode='${trimmedFemalePass}' WHERE uni_id=${editingUniId};`
                     );
                   } else {
                     await handleActionResult(
                       createUniversity({
                         uni_name: trimmedName,
+                        malePasscode: trimmedMalePass,
+                        femalePasscode: trimmedFemalePass,
                         ...(resolvedImageUrl ? { imageUrl: resolvedImageUrl } : {}),
                         isCustomImage: hasCustomPhoto,
                       }),
-                      `INSERT INTO Universities (uni_name${
-                        resolvedImageUrl ? ', image_url' : ''
-                      }) VALUES ('${trimmedName}'${
-                        resolvedImageUrl ? `, '${resolvedImageUrl}'` : ''
-                      });`
+                      `INSERT INTO Universities (uni_name, malePasscode, femalePasscode) VALUES ('${trimmedName}', '${trimmedMalePass}', '${trimmedFemalePass}');`
                     );
                   }
                 } finally {
@@ -645,6 +691,74 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                     Paste a direct real campus photo URL here to override automatic search.
                   </p>
                 </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="admin-uni-male-passcode"
+                    className="flex items-center gap-1.5 text-xs font-semibold text-indigo-900"
+                  >
+                    <KeyRound className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />
+                    <span>Male Passcode</span>
+                  </label>
+                  <input
+                    id="admin-uni-male-passcode"
+                    type="text"
+                    required
+                    disabled={isSavingUni}
+                    value={malePasscode}
+                    onChange={(e) => {
+                      setMalePasscode(e.target.value);
+                      if (feedback?.type === 'err') setFeedback(null);
+                    }}
+                    placeholder="e.g. BUET-M26"
+                    className="mt-1.5 block min-h-[42px] w-full rounded-lg border border-indigo-200 bg-white px-3 py-2 font-mono text-sm font-semibold text-slate-900 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 disabled:bg-slate-50"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Locks guest login sessions to Male Wing rooms only.
+                  </p>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="admin-uni-female-passcode"
+                    className="flex items-center gap-1.5 text-xs font-semibold text-rose-900"
+                  >
+                    <KeyRound className="h-3.5 w-3.5 text-rose-600" aria-hidden="true" />
+                    <span>Female Passcode</span>
+                  </label>
+                  <input
+                    id="admin-uni-female-passcode"
+                    type="text"
+                    required
+                    disabled={isSavingUni}
+                    value={femalePasscode}
+                    onChange={(e) => {
+                      setFemalePasscode(e.target.value);
+                      if (feedback?.type === 'err') setFeedback(null);
+                    }}
+                    placeholder="e.g. BUET-F26"
+                    className="mt-1.5 block min-h-[42px] w-full rounded-lg border border-rose-200 bg-white px-3 py-2 font-mono text-sm font-semibold text-slate-900 focus:border-rose-500 focus:outline-none focus:ring-2 focus:ring-rose-500/20 disabled:bg-slate-50"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Locks guest login sessions to Female Wing rooms only.
+                  </p>
+                </div>
+
+                {malePasscode.trim() &&
+                  femalePasscode.trim() &&
+                  malePasscode.trim().toLowerCase() === femalePasscode.trim().toLowerCase() && (
+                    <div
+                      role="alert"
+                      className="flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800 sm:col-span-2"
+                    >
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-600" aria-hidden="true" />
+                      <span>
+                        Male Passcode and Female Passcode must be different (case-insensitive).
+                      </span>
+                    </div>
+                  )}
               </div>
 
               <div className="flex items-center gap-2">
@@ -1292,77 +1406,159 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
         <div className="overflow-x-auto">
           {activeTable === 'universities' && (
-            <table className="w-full min-w-[540px] border-collapse text-left text-xs">
+            <table className="w-full min-w-[760px] border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
                   <th className="px-4 py-3 font-mono font-semibold">uni_id (PK)</th>
                   <th className="px-4 py-3 font-mono font-semibold">short_code</th>
                   <th className="px-4 py-3 font-mono font-semibold">uni_name &amp; campus photo</th>
+                  <th className="px-4 py-3 font-semibold">
+                    <div className="flex items-center gap-2">
+                      <span>Passcodes (Male / Female)</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowUniPasscodes((prev) => !prev)}
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900"
+                        aria-label={showUniPasscodes ? 'Hide passcodes' : 'Show passcodes'}
+                      >
+                        {showUniPasscodes ? (
+                          <>
+                            <EyeOff className="h-3 w-3" aria-hidden="true" />
+                            <span>Hide</span>
+                          </>
+                        ) : (
+                          <>
+                            <Eye className="h-3 w-3" aria-hidden="true" />
+                            <span>Show</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </th>
                   <th className="px-4 py-3 text-right font-semibold">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {db.universities.length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="px-4 py-8 text-center text-xs text-slate-500">
+                    <td colSpan={5} className="px-4 py-8 text-center text-xs text-slate-500">
                       No universities recorded. Click &ldquo;Add New Record&rdquo; to add one.
                     </td>
                   </tr>
                 ) : (
-                  db.universities.map((u) => (
-                    <tr key={u.uni_id} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-3 font-mono text-slate-500 tabular-nums">{u.uni_id}</td>
-                      <td className="px-4 py-3 font-mono font-semibold text-teal-800">
-                        {u.short_code}
-                      </td>
-                      <td className="px-4 py-3 font-medium text-slate-900">
-                        <div className="flex items-center gap-3">
-                          <img
-                            key={u.imageUrl ?? 'artwork'}
-                            src={resolveUniversityDisplayImage(
-                              u.uni_name,
-                              u.imageUrl,
-                              u.short_code
+                  db.universities.map((u) => {
+                    const maleKey = `${u.uni_id}-male`;
+                    const femaleKey = `${u.uni_id}-female`;
+                    return (
+                      <tr key={u.uni_id} className="hover:bg-slate-50/70">
+                        <td className="px-4 py-3 font-mono text-slate-500 tabular-nums">{u.uni_id}</td>
+                        <td className="px-4 py-3 font-mono font-semibold text-teal-800">
+                          {u.short_code}
+                        </td>
+                        <td className="px-4 py-3 font-medium text-slate-900">
+                          <div className="flex items-center gap-3">
+                            <img
+                              key={u.imageUrl ?? 'artwork'}
+                              src={resolveUniversityDisplayImage(
+                                u.uni_name,
+                                u.imageUrl,
+                                u.short_code
+                              )}
+                              alt={`${u.uni_name} campus`}
+                              referrerPolicy="no-referrer"
+                              onError={(e) => {
+                                if (!e.currentTarget.dataset.fallbackApplied) {
+                                  e.currentTarget.dataset.fallbackApplied = '1';
+                                  e.currentTarget.src = generateCampusIllustrationDataUrl(
+                                    u.uni_name,
+                                    u.short_code
+                                  );
+                                }
+                              }}
+                              className="h-8 w-12 shrink-0 rounded-md border border-slate-200 object-cover bg-slate-100"
+                            />
+                            <span>{u.uni_name}</span>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {u.malePasscode ? (
+                              <span className="inline-flex items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-900">
+                                <span className="text-indigo-700">M:</span>
+                                <span className="font-mono">
+                                  {showUniPasscodes ? u.malePasscode : '••••••••'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCopyPasscode(maleKey, u.malePasscode)}
+                                  title="Copy Male Passcode"
+                                  aria-label={`Copy Male Passcode for ${u.short_code}`}
+                                  className="ml-0.5 rounded p-0.5 text-indigo-600 transition-colors hover:bg-indigo-100 hover:text-indigo-900"
+                                >
+                                  {copiedPasscodeKey === maleKey ? (
+                                    <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                                  ) : (
+                                    <Copy className="h-3 w-3" aria-hidden="true" />
+                                  )}
+                                </button>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800">
+                                M: Not set
+                              </span>
                             )}
-                            alt={`${u.uni_name} campus`}
-                            referrerPolicy="no-referrer"
-                            onError={(e) => {
-                              if (!e.currentTarget.dataset.fallbackApplied) {
-                                e.currentTarget.dataset.fallbackApplied = '1';
-                                e.currentTarget.src = generateCampusIllustrationDataUrl(
-                                  u.uni_name,
-                                  u.short_code
-                                );
-                              }
-                            }}
-                            className="h-8 w-12 shrink-0 rounded-md border border-slate-200 object-cover bg-slate-100"
-                          />
-                          <span>{u.uni_name}</span>
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => startEditUni(u)}
-                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-                            aria-label={`Edit ${u.short_code}`}
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={deletingKey === `uni-${u.uni_id}`}
-                            onClick={() => handleOpenUniversityDelete(u)}
-                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-rose-600 hover:bg-rose-50 disabled:opacity-40"
-                            aria-label={`Delete ${u.short_code}`}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+
+                            {u.femalePasscode ? (
+                              <span className="inline-flex items-center gap-1.5 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-900">
+                                <span className="text-rose-700">F:</span>
+                                <span className="font-mono">
+                                  {showUniPasscodes ? u.femalePasscode : '••••••••'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCopyPasscode(femaleKey, u.femalePasscode)}
+                                  title="Copy Female Passcode"
+                                  aria-label={`Copy Female Passcode for ${u.short_code}`}
+                                  className="ml-0.5 rounded p-0.5 text-rose-600 transition-colors hover:bg-rose-100 hover:text-rose-900"
+                                >
+                                  {copiedPasscodeKey === femaleKey ? (
+                                    <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                                  ) : (
+                                    <Copy className="h-3 w-3" aria-hidden="true" />
+                                  )}
+                                </button>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800">
+                                F: Not set
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => startEditUni(u)}
+                              className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                              aria-label={`Edit ${u.short_code}`}
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingKey === `uni-${u.uni_id}`}
+                              onClick={() => handleOpenUniversityDelete(u)}
+                              className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-rose-600 hover:bg-rose-50 disabled:opacity-40"
+                              aria-label={`Delete ${u.short_code}`}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>

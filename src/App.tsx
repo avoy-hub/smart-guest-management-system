@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AdminLoginModal } from './components/AdminLoginModal';
 import { AdminPanelView } from './components/AdminPanelView';
 import { AdminTableTab, AdminTopNav } from './components/AdminTopNav';
@@ -14,7 +14,7 @@ import { ScheduleMealsView } from './components/ScheduleMealsView';
 import { ActiveTab, TopNav } from './components/TopNav';
 import { findEmailLockInRtdb } from './db/lockedEmails';
 import { useRelationalDatabase } from './db/relationalEngine';
-import { GuestRole } from './db/types';
+import { AccommodationGender, GuestRole } from './db/types';
 import { isSafeImageUrl } from './utils/universityImageFetcher';
 
 const PORTAL_SESSION_KEY = 'smart_guest_portal_session';
@@ -22,9 +22,12 @@ const PORTAL_SESSION_KEY = 'smart_guest_portal_session';
 export interface GuestPortalSession {
   mode: 'guest';
   email: string;
+  passcode: string;
+  isAutoLogin?: boolean;
   role?: GuestRole;
   uniId: number;
   lockedUniId: number;
+  lockedGender?: AccommodationGender;
   uniName: string;
   uniShortCode: string;
   uniImageUrl?: string;
@@ -42,7 +45,9 @@ export type PortalSession = GuestPortalSession | AdminPortalSession;
 
 function readStoredPortalSession(): PortalSession | null {
   try {
-    const raw = window.localStorage.getItem(PORTAL_SESSION_KEY);
+    const raw =
+      window.localStorage.getItem(PORTAL_SESSION_KEY) ??
+      window.sessionStorage.getItem(PORTAL_SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Record<string, unknown> | null;
     if (!parsed || typeof parsed !== 'object') {
@@ -57,14 +62,22 @@ function readStoredPortalSession(): PortalSession | null {
       };
     }
 
-    if (typeof parsed.email !== 'string' || !parsed.email.trim()) {
+    const isAutoLogin = Boolean(parsed.isAutoLogin);
+    const rawEmail = typeof parsed.email === 'string' ? parsed.email.trim() : '';
+    if (!isAutoLogin && !rawEmail) {
       return null;
     }
+
+    const parsedGender =
+      parsed.lockedGender === 'Male' || parsed.lockedGender === 'Female'
+        ? parsed.lockedGender
+        : undefined;
 
     if (
       typeof parsed.uniId === 'number' &&
       typeof parsed.uniName === 'string' &&
-      parsed.uniName.trim().length > 0
+      parsed.uniName.trim().length > 0 &&
+      (isAutoLogin || parsedGender !== undefined)
     ) {
       const storedRole =
         parsed.role === 'Student' || parsed.role === 'Teacher' ? parsed.role : undefined;
@@ -72,10 +85,17 @@ function readStoredPortalSession(): PortalSession | null {
         typeof parsed.lockedUniId === 'number' ? parsed.lockedUniId : parsed.uniId;
       return {
         mode: 'guest',
-        email: parsed.email.trim(),
+        email: isAutoLogin ? '' : rawEmail,
+        passcode: isAutoLogin
+          ? ''
+          : typeof parsed.passcode === 'string'
+            ? parsed.passcode.trim()
+            : '',
+        ...(isAutoLogin ? { isAutoLogin: true } : {}),
         ...(storedRole ? { role: storedRole } : {}),
         uniId: storedLockedUniId,
         lockedUniId: storedLockedUniId,
+        ...(parsedGender ? { lockedGender: parsedGender } : {}),
         uniName: parsed.uniName.trim(),
         uniShortCode: typeof parsed.uniShortCode === 'string' ? parsed.uniShortCode : '',
         uniImageUrl: isSafeImageUrl(parsed.uniImageUrl) ? parsed.uniImageUrl : undefined,
@@ -110,25 +130,32 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [showLogoutNotice]);
 
-  // Verify any active guest session against live /Locked_Emails in Firebase RTDB
+  // Verify any active regular guest session against live /Locked_Emails in Firebase RTDB
   useEffect(() => {
-    if (!portalSession || portalSession.mode !== 'guest') return;
+    if (!portalSession || portalSession.mode !== 'guest' || portalSession.isAutoLogin) return;
     let cancelled = false;
 
     const verifyGuestLock = async () => {
       try {
         const lockEntry = await findEmailLockInRtdb(portalSession.email);
         if (cancelled) return;
-        if (!lockEntry || lockEntry.record.uni_id !== portalSession.lockedUniId) {
+        if (
+          !lockEntry ||
+          lockEntry.record.uni_id !== portalSession.lockedUniId ||
+          (lockEntry.record.gender &&
+            portalSession.lockedGender &&
+            lockEntry.record.gender !== portalSession.lockedGender)
+        ) {
           try {
             window.localStorage.removeItem(PORTAL_SESSION_KEY);
+            window.sessionStorage.removeItem(PORTAL_SESSION_KEY);
           } catch {
             // Ignore storage errors
           }
           setPortalSession(null);
         }
       } catch {
-        // Keep current session on transient network failure; runtime UI still filters strictly by lockedUniId
+        // Keep current session on transient network failure; runtime UI still filters strictly by lockedUniId & lockedGender
       }
     };
 
@@ -136,7 +163,13 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [portalSession?.mode, portalSession?.email, portalSession?.mode === 'guest' ? portalSession.lockedUniId : null]);
+  }, [
+    portalSession?.mode,
+    portalSession?.email,
+    portalSession?.mode === 'guest' ? portalSession.isAutoLogin : null,
+    portalSession?.mode === 'guest' ? portalSession.lockedUniId : null,
+    portalSession?.mode === 'guest' ? portalSession.lockedGender : null,
+  ]);
 
   const {
     db,
@@ -161,25 +194,32 @@ export default function App() {
     deleteEvent,
   } = useRelationalDatabase();
 
-  const handlePortalLogin = ({ email, university }: LoginGateSubmitPayload) => {
-    const codeSlug = (university.short_code || `uni${university.uni_id}`)
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '');
-    const safeEmail =
-      email.trim().toLowerCase() || `demo.${codeSlug || university.uni_id}@presentation.guest`;
+  const handlePortalLogin = ({
+    email,
+    university,
+    gender,
+    passcode,
+    isAutoLogin,
+  }: LoginGateSubmitPayload) => {
+    const autoMode = Boolean(isAutoLogin);
     const session: GuestPortalSession = {
       mode: 'guest',
-      email: safeEmail,
+      email: autoMode ? '' : email.trim().toLowerCase(),
+      passcode: autoMode ? '' : passcode.trim(),
+      ...(autoMode ? { isAutoLogin: true } : {}),
       uniId: university.uni_id,
       lockedUniId: university.uni_id,
+      ...(!autoMode && gender ? { lockedGender: gender } : {}),
       uniName: university.uni_name,
       uniShortCode: university.short_code,
       uniImageUrl: isSafeImageUrl(university.imageUrl) ? university.imageUrl : undefined,
       uniIsCustomImage: Boolean(university.isCustomImage),
       loggedInAt: new Date().toISOString(),
     };
+    const serialized = JSON.stringify(session);
     try {
-      window.localStorage.setItem(PORTAL_SESSION_KEY, JSON.stringify(session));
+      window.localStorage.setItem(PORTAL_SESSION_KEY, serialized);
+      window.sessionStorage.setItem(PORTAL_SESSION_KEY, serialized);
     } catch {
       // Ignore storage errors in restricted environments
     }
@@ -195,8 +235,10 @@ export default function App() {
       email: adminEmail,
       loggedInAt: new Date().toISOString(),
     };
+    const serialized = JSON.stringify(session);
     try {
-      window.localStorage.setItem(PORTAL_SESSION_KEY, JSON.stringify(session));
+      window.localStorage.setItem(PORTAL_SESSION_KEY, serialized);
+      window.sessionStorage.setItem(PORTAL_SESSION_KEY, serialized);
     } catch {
       // Ignore storage errors in restricted environments
     }
@@ -206,13 +248,82 @@ export default function App() {
     setIsShowingStartScreen(false);
   };
 
-  const handleNavigateBackToStart = () => {
-    setIsShowingStartScreen(true);
-  };
+  const isInsidePortal = Boolean(portalSession) && !isShowingStartScreen;
 
-  const handleResumeSession = () => {
+  const handleNavigateBackToStart = useCallback(() => {
+    setIsShowingStartScreen(true);
+  }, []);
+
+  const handleResumeSession = useCallback(() => {
     setIsShowingStartScreen(false);
-  };
+  }, []);
+
+  const isInsidePortalRef = useRef(isInsidePortal);
+  isInsidePortalRef.current = isInsidePortal;
+  const showLogoutConfirmRef = useRef(showLogoutConfirm);
+  showLogoutConfirmRef.current = showLogoutConfirm;
+  const showAdminClearAllModalRef = useRef(showAdminClearAllModal);
+  showAdminClearAllModalRef.current = showAdminClearAllModal;
+  const showAdminLoginModalRef = useRef(showAdminLoginModal);
+  showAdminLoginModalRef.current = showAdminLoginModal;
+
+  // Guard browser / Android hardware Back button so it never exits the tab or logs out
+  useEffect(() => {
+    try {
+      const currentAppView = (window.history.state as { appView?: string } | null)?.appView;
+      if (currentAppView !== 'guard' && currentAppView !== 'active') {
+        window.history.pushState({ appView: 'guard' }, '', window.location.href);
+      }
+    } catch {
+      // Ignore history API restrictions
+    }
+
+    const handlePopState = () => {
+      try {
+        if (showLogoutConfirmRef.current) {
+          setShowLogoutConfirm(false);
+          window.history.pushState({ appView: 'active' }, '', window.location.href);
+          return;
+        }
+        if (showAdminClearAllModalRef.current) {
+          setShowAdminClearAllModal(false);
+          window.history.pushState({ appView: 'active' }, '', window.location.href);
+          return;
+        }
+        if (showAdminLoginModalRef.current) {
+          setShowAdminLoginModal(false);
+          window.history.pushState({ appView: 'guard' }, '', window.location.href);
+          return;
+        }
+        if (isInsidePortalRef.current) {
+          window.history.pushState({ appView: 'guard' }, '', window.location.href);
+          handleNavigateBackToStart();
+          return;
+        }
+        window.history.pushState({ appView: 'guard' }, '', window.location.href);
+      } catch {
+        // Ignore history API restrictions
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, [handleNavigateBackToStart]);
+
+  // Push guarded active history state whenever entering the Guest Portal or Admin view
+  useEffect(() => {
+    if (!isInsidePortal) return;
+    try {
+      const currentAppView = (window.history.state as { appView?: string } | null)?.appView;
+      if (currentAppView !== 'active') {
+        window.history.pushState({ appView: 'active' }, '', window.location.href);
+      }
+    } catch {
+      // Ignore history API restrictions
+    }
+  }, [isInsidePortal, portalSession?.mode, portalSession?.loggedInAt]);
 
   const handleRequestLogout = () => {
     setShowLogoutConfirm(true);
@@ -225,6 +336,7 @@ export default function App() {
     setActiveTab('lookup');
     try {
       window.localStorage.removeItem(PORTAL_SESSION_KEY);
+      window.sessionStorage.removeItem(PORTAL_SESSION_KEY);
     } catch {
       // Ignore storage errors
     }

@@ -1,14 +1,16 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
   CheckCircle2,
-  GraduationCap,
+  Eye,
+  EyeOff,
   KeyRound,
   Loader2,
   Lock,
   Mail,
   RefreshCw,
+  Search,
   ShieldCheck,
   X,
 } from 'lucide-react';
@@ -16,18 +18,22 @@ import { AnimatePresence, motion } from 'motion/react';
 import type { PortalSession } from '../App';
 import {
   checkEmailLockForUniversity,
+  formatLockedEmailBanner,
   generateFourDigitPin,
   isValidEmailFormat,
   lockEmailToUniversity,
   normalizeEmail,
 } from '../db/lockedEmails';
-import { University } from '../db/types';
+import { AccommodationGender, University } from '../db/types';
 import { sendVerificationPinEmail } from '../utils/emailPinService';
 import { PresentationAutoLoginPanel } from './PresentationAutoLoginPanel';
 
 export interface LoginGateSubmitPayload {
   email: string;
   university: University;
+  gender?: AccommodationGender;
+  passcode: string;
+  isAutoLogin?: boolean;
 }
 
 interface LoginGateScreenProps {
@@ -45,12 +51,33 @@ interface LoginGateScreenProps {
 interface PendingPinChallenge {
   email: string;
   university: University;
+  gender: AccommodationGender;
+  passcode: string;
   generatedPin: string;
   isReturningLockedUser: boolean;
   expiresAt: number;
 }
 
 const PIN_TTL_MS = 5 * 60 * 1000;
+
+function formatUniversityLabel(u: { uni_name: string; short_code?: string }): string {
+  return u.short_code && u.short_code !== u.uni_name.toUpperCase()
+    ? `${u.short_code} — ${u.uni_name}`
+    : u.uni_name;
+}
+
+function resolveUniversityPasscodeGender(
+  uni: University,
+  rawPasscode: string
+): AccommodationGender | null {
+  const entered = rawPasscode.trim().toLowerCase();
+  if (!entered) return null;
+  const maleCode = (uni.malePasscode ?? '').trim().toLowerCase();
+  const femaleCode = (uni.femalePasscode ?? '').trim().toLowerCase();
+  if (maleCode && entered === maleCode) return 'Male';
+  if (femaleCode && entered === femaleCode) return 'Female';
+  return null;
+}
 
 export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
   universities,
@@ -63,16 +90,91 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
   logoutNotice,
   onDismissLogoutNotice,
 }) => {
-  const [selectedUniId, setSelectedUniId] = useState<number | ''>('');
-  const [email, setEmail] = useState('');
+  const initialGuestSession = activeSession?.mode === 'guest' ? activeSession : null;
+  const initialMatchedUni = initialGuestSession
+    ? universities.find((u) => u.uni_id === initialGuestSession.lockedUniId)
+    : undefined;
+
+  const [selectedUniId, setSelectedUniId] = useState<number | ''>(() =>
+    initialGuestSession ? initialGuestSession.lockedUniId : ''
+  );
+  const [uniQuery, setUniQuery] = useState(() =>
+    initialGuestSession
+      ? initialMatchedUni
+        ? formatUniversityLabel(initialMatchedUni)
+        : formatUniversityLabel({
+            uni_name: initialGuestSession.uniName,
+            short_code: initialGuestSession.uniShortCode,
+          })
+      : ''
+  );
+  const [isUniDropdownOpen, setIsUniDropdownOpen] = useState(false);
+  const [highlightedUniIndex, setHighlightedUniIndex] = useState(-1);
+  const [passcode, setPasscode] = useState(() => {
+    if (!initialGuestSession || initialGuestSession.isAutoLogin) return '';
+    if (initialGuestSession.passcode) return initialGuestSession.passcode;
+    if (initialMatchedUni) {
+      return initialGuestSession.lockedGender === 'Female'
+        ? initialMatchedUni.femalePasscode
+        : initialMatchedUni.malePasscode;
+    }
+    return '';
+  });
+  const [showPasscode, setShowPasscode] = useState(false);
+  const [email, setEmail] = useState(() =>
+    initialGuestSession && !initialGuestSession.isAutoLogin ? initialGuestSession.email : ''
+  );
   const [error, setError] = useState('');
   const [isCheckingLock, setIsCheckingLock] = useState(false);
 
+  const uniComboboxRef = useRef<HTMLDivElement>(null);
+
+  const formatUniLabel = (u: University) => formatUniversityLabel(u);
+
+  const trimmedUniQuery = uniQuery.trim().toLowerCase();
+
+  const matchingUniversities = useMemo(() => {
+    if (!trimmedUniQuery) return [];
+    const matches = universities.filter((u) => {
+      const name = u.uni_name.toLowerCase();
+      const code = (u.short_code || '').toLowerCase();
+      const combined = `${code} ${name}`.trim();
+      return (
+        name.includes(trimmedUniQuery) ||
+        code.includes(trimmedUniQuery) ||
+        combined.includes(trimmedUniQuery)
+      );
+    });
+    return [...matches].sort((a, b) => {
+      const aStarts =
+        a.uni_name.toLowerCase().startsWith(trimmedUniQuery) ||
+        (a.short_code || '').toLowerCase().startsWith(trimmedUniQuery);
+      const bStarts =
+        b.uni_name.toLowerCase().startsWith(trimmedUniQuery) ||
+        (b.short_code || '').toLowerCase().startsWith(trimmedUniQuery);
+      if (aStarts && !bStarts) return -1;
+      if (!aStarts && bStarts) return 1;
+      return a.uni_name.localeCompare(b.uni_name);
+    });
+  }, [universities, trimmedUniQuery]);
+
+  const matchedPasscodeGender = useMemo(() => {
+    if (selectedUniId === '') return null;
+    const chosenUni = universities.find((u) => u.uni_id === selectedUniId);
+    if (!chosenUni) return null;
+    return resolveUniversityPasscodeGender(chosenUni, passcode);
+  }, [universities, selectedUniId, passcode]);
+
   const isMatchingActiveGuestSession =
     activeSession?.mode === 'guest' &&
+    !activeSession.isAutoLogin &&
     selectedUniId !== '' &&
     selectedUniId === activeSession.lockedUniId &&
-    normalizeEmail(email) === normalizeEmail(activeSession.email);
+    normalizeEmail(email) === normalizeEmail(activeSession.email) &&
+    ((matchedPasscodeGender !== null &&
+      matchedPasscodeGender === activeSession.lockedGender) ||
+      (activeSession.passcode !== '' &&
+        passcode.trim().toLowerCase() === activeSession.passcode.trim().toLowerCase()));
 
   const [pendingChallenge, setPendingChallenge] = useState<PendingPinChallenge | null>(null);
   const [pinInput, setPinInput] = useState('');
@@ -80,10 +182,73 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
   const [resendNotice, setResendNotice] = useState('');
   const pinInputRef = useRef<HTMLInputElement>(null);
 
-  // Clear selection if chosen university was removed in Firebase
+  // Sync login form state when navigating Back (preserve verified guest credentials) vs Logout (clear all)
   useEffect(() => {
+    if (activeSession?.mode === 'guest') {
+      const matched = universities.find((u) => u.uni_id === activeSession.lockedUniId);
+      setSelectedUniId(activeSession.lockedUniId);
+      setUniQuery(
+        matched
+          ? formatUniversityLabel(matched)
+          : formatUniversityLabel({
+              uni_name: activeSession.uniName,
+              short_code: activeSession.uniShortCode,
+            })
+      );
+      if (activeSession.isAutoLogin) {
+        setPasscode('');
+        setEmail('');
+      } else {
+        setPasscode(
+          activeSession.passcode ||
+            (matched
+              ? activeSession.lockedGender === 'Female'
+                ? matched.femalePasscode
+                : matched.malePasscode
+              : '')
+        );
+        setEmail(activeSession.email);
+      }
+      setShowPasscode(false);
+      setIsUniDropdownOpen(false);
+      setHighlightedUniIndex(-1);
+      setPendingChallenge(null);
+      setPinInput('');
+      setResendNotice('');
+      setError('');
+    } else {
+      setSelectedUniId('');
+      setUniQuery('');
+      setPasscode('');
+      setShowPasscode(false);
+      setEmail('');
+      setIsUniDropdownOpen(false);
+      setHighlightedUniIndex(-1);
+      setPendingChallenge(null);
+      setPinInput('');
+      setResendNotice('');
+      setError('');
+    }
+  }, [activeSession]);
+
+  // Close university dropdown when clicking outside
+  useEffect(() => {
+    if (!isUniDropdownOpen) return;
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (uniComboboxRef.current && !uniComboboxRef.current.contains(e.target as Node)) {
+        setIsUniDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, [isUniDropdownOpen]);
+
+  // Clear selection if chosen university was removed in Firebase (after initial load)
+  useEffect(() => {
+    if (isLoading || universities.length === 0) return;
     if (selectedUniId !== '' && !universities.some((u) => u.uni_id === selectedUniId)) {
       setSelectedUniId('');
+      setUniQuery('');
     }
     if (
       pendingChallenge &&
@@ -92,7 +257,7 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
       setPendingChallenge(null);
       setPinInput('');
     }
-  }, [universities, selectedUniId, pendingChallenge]);
+  }, [isLoading, universities, selectedUniId, pendingChallenge]);
 
   useEffect(() => {
     if (pendingChallenge) {
@@ -104,7 +269,12 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
     return undefined;
   }, [pendingChallenge]);
 
-  const startPinChallenge = async (targetUni: University, rawEmail: string) => {
+  const startPinChallenge = async (
+    targetUni: University,
+    rawEmail: string,
+    resolvedGender: AccommodationGender,
+    resolvedPasscode: string
+  ) => {
     if (isCheckingLock) return;
     const normalized = normalizeEmail(rawEmail);
 
@@ -113,12 +283,14 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
       return;
     }
 
-    // If this exact email + university is already verified in the active session, resume immediately without a new PIN
+    // If this exact email + university + gender is already verified in the active session, resume immediately without a new PIN
     if (
       activeSession &&
       activeSession.mode === 'guest' &&
+      !activeSession.isAutoLogin &&
       normalizeEmail(activeSession.email) === normalized &&
       activeSession.lockedUniId === targetUni.uni_id &&
+      activeSession.lockedGender === resolvedGender &&
       onResumeSession
     ) {
       setError('');
@@ -130,17 +302,14 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
     setError('');
     setResendNotice('');
     try {
-      const lockCheck = await checkEmailLockForUniversity(normalized, targetUni.uni_id);
+      const lockCheck = await checkEmailLockForUniversity(
+        normalized,
+        targetUni.uni_id,
+        resolvedGender
+      );
 
       if (lockCheck.status === 'locked_other') {
-        const lockedLabel =
-          lockCheck.record.short_code ||
-          lockCheck.record.uni_name ||
-          `University #${lockCheck.record.uni_id}`;
-        const chosenLabel = targetUni.short_code || targetUni.uni_name;
-        setError(
-          `Blocked: ${normalized} is permanently locked to ${lockedLabel}. You cannot request a PIN or log in to ${chosenLabel} with this email.`
-        );
+        setError(formatLockedEmailBanner(lockCheck.record));
         return;
       }
 
@@ -159,11 +328,14 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
       const isResend =
         pendingChallenge !== null &&
         pendingChallenge.email === normalized &&
-        pendingChallenge.university.uni_id === targetUni.uni_id;
+        pendingChallenge.university.uni_id === targetUni.uni_id &&
+        pendingChallenge.gender === resolvedGender;
 
       setPendingChallenge({
         email: normalized,
         university: targetUni,
+        gender: resolvedGender,
+        passcode: resolvedPasscode.trim(),
         generatedPin,
         isReturningLockedUser: lockCheck.status === 'locked_same',
         expiresAt: Date.now() + PIN_TTL_MS,
@@ -183,10 +355,27 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
     }
   };
 
+  const handleSelectUniversity = (uni: University) => {
+    setSelectedUniId(uni.uni_id);
+    setUniQuery(formatUniLabel(uni));
+    setIsUniDropdownOpen(false);
+    setHighlightedUniIndex(-1);
+    if (error) setError('');
+  };
+
   const handleRequestPinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isMatchingActiveGuestSession && onResumeSession) {
+      setError('');
+      onResumeSession();
+      return;
+    }
     if (selectedUniId === '') {
-      setError('Please select your University first.');
+      setError(
+        trimmedUniQuery
+          ? 'Please select a valid university from the matching suggestions.'
+          : 'Please type and select your University first.'
+      );
       return;
     }
     const chosenUni = universities.find((u) => u.uni_id === selectedUniId);
@@ -194,7 +383,12 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
       setError('Selected university is no longer available. Please choose another.');
       return;
     }
-    await startPinChallenge(chosenUni, email);
+    const resolvedGender = resolveUniversityPasscodeGender(chosenUni, passcode);
+    if (!resolvedGender) {
+      setError('Invalid passcode for the selected university.');
+      return;
+    }
+    await startPinChallenge(chosenUni, email, resolvedGender, passcode);
   };
 
   const handleVerifyPinSubmit = async (e: React.FormEvent) => {
@@ -222,7 +416,8 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
     try {
       const lockRes = await lockEmailToUniversity(
         pendingChallenge.email,
-        pendingChallenge.university
+        pendingChallenge.university,
+        pendingChallenge.gender
       );
       if (!lockRes.ok) {
         setError(lockRes.error);
@@ -233,6 +428,8 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
       onLogin({
         email: lockRes.record.email,
         university: pendingChallenge.university,
+        gender: pendingChallenge.gender,
+        passcode: pendingChallenge.passcode,
       });
     } catch (err) {
       setError(
@@ -277,8 +474,12 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
       >
         {/* Top Emblem + SMART GUEST Header */}
         <div className="flex items-center justify-center gap-3.5 border-b border-slate-100 pb-6">
-          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[#0B136B] text-white shadow-sm">
-            <GraduationCap className="h-6 w-6" aria-hidden="true" />
+          <div className="flex h-13 w-13 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
+            <img
+              src="/assets/aistudio/logo_1c7b3ae3.jpeg"
+              alt="BAUST Logo"
+              className="h-full w-full object-contain"
+            />
           </div>
           <div className="text-left">
             <h1 className="font-display text-2xl font-extrabold leading-none tracking-tight text-[#0B136B]">
@@ -293,39 +494,208 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
         {!pendingChallenge ? (
           /* Step 1: University Selection + Personal Email + /Locked_Emails Check */
           <form onSubmit={(e) => void handleRequestPinSubmit(e)} noValidate className="mt-6 space-y-4">
-            {/* Dynamic Firebase University Dropdown */}
-            <div>
+            {/* Searchable University Autocomplete Combobox */}
+            <div ref={uniComboboxRef} className="relative">
               <label
                 htmlFor="portal-login-university"
                 className="block text-xs font-semibold text-slate-700"
               >
                 University
               </label>
-              <select
-                id="portal-login-university"
-                value={selectedUniId}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setSelectedUniId(val === '' ? '' : Number(val));
-                  if (error) setError('');
-                }}
-                className="mt-1.5 block min-h-[46px] w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 transition-colors focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+              <div className="relative mt-1.5">
+                <input
+                  id="portal-login-university"
+                  type="text"
+                  role="combobox"
+                  aria-expanded={isUniDropdownOpen && trimmedUniQuery.length > 0 && selectedUniId === ''}
+                  aria-controls="portal-login-university-listbox"
+                  aria-autocomplete="list"
+                  autoComplete="off"
+                  value={uniQuery}
+                  onFocus={() => {
+                    if (trimmedUniQuery.length > 0 && selectedUniId === '') {
+                      setIsUniDropdownOpen(true);
+                    }
+                  }}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setUniQuery(nextVal);
+                    setSelectedUniId('');
+                    setHighlightedUniIndex(0);
+                    setIsUniDropdownOpen(nextVal.trim().length > 0);
+                    if (error) setError('');
+                  }}
+                  onKeyDown={(e) => {
+                    if (!isUniDropdownOpen || trimmedUniQuery.length === 0 || selectedUniId !== '') {
+                      return;
+                    }
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      if (matchingUniversities.length > 0) {
+                        setHighlightedUniIndex((prev) =>
+                          prev < matchingUniversities.length - 1 ? prev + 1 : 0
+                        );
+                      }
+                    } else if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      if (matchingUniversities.length > 0) {
+                        setHighlightedUniIndex((prev) =>
+                          prev > 0 ? prev - 1 : matchingUniversities.length - 1
+                        );
+                      }
+                    } else if (e.key === 'Enter') {
+                      if (
+                        highlightedUniIndex >= 0 &&
+                        highlightedUniIndex < matchingUniversities.length
+                      ) {
+                        e.preventDefault();
+                        handleSelectUniversity(matchingUniversities[highlightedUniIndex]);
+                      }
+                    } else if (e.key === 'Escape') {
+                      setIsUniDropdownOpen(false);
+                    }
+                  }}
+                  placeholder={
+                    isLoading
+                      ? 'Loading universities from Firebase...'
+                      : universities.length === 0
+                        ? 'No universities available'
+                        : 'Type your university name...'
+                  }
+                  className={`block min-h-[46px] w-full rounded-xl border py-2.5 pl-3.5 pr-11 text-sm transition-colors focus:outline-none focus:ring-2 ${
+                    selectedUniId !== ''
+                      ? 'border-[#2563EB] bg-blue-50/45 font-bold text-[#0B136B] focus:border-[#2563EB] focus:ring-blue-600/20'
+                      : 'border-slate-300 bg-white font-normal text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:ring-blue-600/20'
+                  }`}
+                />
+
+                {uniQuery ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUniQuery('');
+                      setSelectedUniId('');
+                      setIsUniDropdownOpen(false);
+                      setHighlightedUniIndex(-1);
+                      if (error) setError('');
+                    }}
+                    title={selectedUniId !== '' ? 'University selected (click to clear)' : 'Clear search'}
+                    aria-label="Clear university search"
+                    className="absolute inset-y-0 right-0 flex w-11 cursor-pointer items-center justify-center rounded-r-xl text-slate-400 transition-colors hover:text-slate-700"
+                  >
+                    {selectedUniId !== '' ? (
+                      <CheckCircle2 className="h-4 w-4 text-[#2563EB]" aria-hidden="true" />
+                    ) : (
+                      <X className="h-4 w-4" aria-hidden="true" />
+                    )}
+                  </button>
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3.5 text-slate-400"
+                  >
+                    <Search className="h-4 w-4" />
+                  </span>
+                )}
+              </div>
+
+              {isUniDropdownOpen && trimmedUniQuery.length > 0 && selectedUniId === '' && (
+                <div
+                  id="portal-login-university-listbox"
+                  role="listbox"
+                  aria-label="Matching Universities"
+                  className="absolute z-30 mt-1.5 max-h-60 w-full overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl shadow-slate-900/10"
+                >
+                  {isLoading ? (
+                    <div className="px-3.5 py-3 text-xs font-medium text-slate-500">
+                      Loading universities from Firebase...
+                    </div>
+                  ) : matchingUniversities.length === 0 ? (
+                    <div className="px-3.5 py-3 text-xs font-semibold text-slate-500">
+                      No matching university found
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-100">
+                      {matchingUniversities.map((u, idx) => {
+                        const isHighlighted = idx === highlightedUniIndex;
+                        return (
+                          <button
+                            key={u.uni_id}
+                            type="button"
+                            role="option"
+                            aria-selected={isHighlighted}
+                            onMouseEnter={() => setHighlightedUniIndex(idx)}
+                            onClick={() => handleSelectUniversity(u)}
+                            className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg px-3.5 py-3 text-left text-xs transition-colors ${
+                              isHighlighted
+                                ? 'bg-[#2563EB] text-white shadow-xs'
+                                : 'text-slate-800 hover:bg-blue-50 hover:text-[#0B136B]'
+                            }`}
+                          >
+                            <span
+                              className={`font-bold leading-snug ${
+                                isHighlighted ? 'text-white' : 'text-slate-900'
+                              }`}
+                            >
+                              {u.uni_name}
+                            </span>
+                            {u.short_code && (
+                              <span
+                                className={`shrink-0 rounded-md px-2 py-0.5 font-mono text-[11px] font-bold ${
+                                  isHighlighted
+                                    ? 'border border-white/25 bg-white/20 text-white'
+                                    : 'bg-slate-100 text-slate-700'
+                                }`}
+                              >
+                                {u.short_code}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* University Passcode Field */}
+            <div>
+              <label
+                htmlFor="portal-login-passcode"
+                className="block text-xs font-semibold text-slate-700"
               >
-                <option value="">
-                  {isLoading
-                    ? 'Loading universities from Firebase...'
-                    : universities.length === 0
-                      ? 'No universities available'
-                      : 'Select University'}
-                </option>
-                {universities.map((u) => (
-                  <option key={u.uni_id} value={u.uni_id}>
-                    {u.short_code && u.short_code !== u.uni_name.toUpperCase()
-                      ? `${u.short_code} — ${u.uni_name}`
-                      : u.uni_name}
-                  </option>
-                ))}
-              </select>
+                University Passcode
+              </label>
+              <div className="relative mt-1.5">
+                <input
+                  id="portal-login-passcode"
+                  type={showPasscode ? 'text' : 'password'}
+                  autoComplete="off"
+                  value={passcode}
+                  onChange={(e) => {
+                    setPasscode(e.target.value);
+                    if (error) setError('');
+                  }}
+                  placeholder="Enter your university gender passcode"
+                  className="block min-h-[46px] w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-3.5 pr-11 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 transition-colors focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPasscode((prev) => !prev)}
+                  aria-label={showPasscode ? 'Hide passcode' : 'Show passcode'}
+                  className="absolute inset-y-0 right-0 flex w-11 cursor-pointer items-center justify-center rounded-r-xl text-slate-400 transition-colors hover:text-slate-700"
+                >
+                  {showPasscode ? (
+                    <EyeOff className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <Eye className="h-4 w-4" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+              <p className="mt-1.5 text-[11px] text-slate-500">
+                Use the Male or Female passcode provided by your organizer.
+              </p>
             </div>
 
             {/* Personal Email Field */}
@@ -360,7 +730,8 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
               <p className="mt-1.5 flex items-center gap-1.5 text-[11px] text-slate-500">
                 <Lock className="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />
                 <span>
-                  Once verified, your email is permanently locked to your chosen university.
+                  Once verified, your email is permanently locked to your chosen university and
+                  gender.
                 </span>
               </p>
             </div>
@@ -403,9 +774,20 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
           <form onSubmit={(e) => void handleVerifyPinSubmit(e)} noValidate className="mt-6 space-y-4">
             <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 rounded-md bg-[#2563EB] px-2 py-0.5 text-[11px] font-bold text-white">
-                  {pendingChallenge.university.short_code || 'University'}
-                </span>
+                <div className="flex items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1.5 rounded-md bg-[#2563EB] px-2 py-0.5 text-[11px] font-bold text-white">
+                    {pendingChallenge.university.short_code || 'University'}
+                  </span>
+                  <span
+                    className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-bold ${
+                      pendingChallenge.gender === 'Male'
+                        ? 'bg-indigo-100 text-indigo-800'
+                        : 'bg-rose-100 text-rose-800'
+                    }`}
+                  >
+                    {pendingChallenge.gender} Wing
+                  </span>
+                </div>
                 <span className="text-[11px] font-semibold text-blue-900">
                   {pendingChallenge.isReturningLockedUser
                     ? 'Locked Email Match'
@@ -507,7 +889,12 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
                 type="button"
                 disabled={isVerifyingPin || isCheckingLock}
                 onClick={() =>
-                  void startPinChallenge(pendingChallenge.university, pendingChallenge.email)
+                  void startPinChallenge(
+                    pendingChallenge.university,
+                    pendingChallenge.email,
+                    pendingChallenge.gender,
+                    pendingChallenge.passcode
+                  )
                 }
                 className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[#2563EB] hover:bg-blue-50 disabled:opacity-50"
               >

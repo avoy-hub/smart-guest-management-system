@@ -85,6 +85,8 @@ function parseUniversitiesSnapshot(snap: DataSnapshot): {
         uni_id: resolvedId,
         uni_name: String(typed.uni_name ?? ''),
         short_code: String(typed.short_code ?? ''),
+        malePasscode: String(typed.malePasscode ?? '').trim(),
+        femalePasscode: String(typed.femalePasscode ?? '').trim(),
         ...(safeUrl ? { imageUrl: safeUrl } : {}),
         ...(safeUrl && typed.isCustomImage ? { isCustomImage: true } : {}),
       };
@@ -437,13 +439,17 @@ export function useRelationalDatabase() {
         return null;
       }
 
+      const norm = (val?: string | null) => (val ?? '').trim().toLowerCase();
+      const targetRole = norm(role);
+      const targetGender = norm(gender);
+
       const teamOverride =
         db.accommodations.find(
           (a) =>
             a.uni_id === guest.uni_id &&
             a.guest_id === guest.guest_id &&
-            a.role === role &&
-            a.gender === gender
+            norm(a.role) === targetRole &&
+            norm(a.gender) === targetGender
         ) ?? null;
 
       const cohortAcc =
@@ -451,8 +457,8 @@ export function useRelationalDatabase() {
           (a) =>
             (a.guest_id === null || a.guest_id === undefined) &&
             a.uni_id === guest.uni_id &&
-            a.role === role &&
-            a.gender === gender
+            norm(a.role) === targetRole &&
+            norm(a.gender) === targetGender
         ) ?? null;
 
       const accommodation = teamOverride ?? cohortAcc;
@@ -487,6 +493,8 @@ export function useRelationalDatabase() {
     async (payload: {
       uni_name: string;
       short_code?: string;
+      malePasscode: string;
+      femalePasscode: string;
       imageUrl?: string;
       isCustomImage?: boolean;
     }): Promise<DbActionResult<University>> => {
@@ -499,10 +507,25 @@ export function useRelationalDatabase() {
           uni_name,
           current.universities.map((u) => u.short_code)
         );
+      const malePasscode = payload.malePasscode.trim();
+      const femalePasscode = payload.femalePasscode.trim();
       if (!uni_name) {
         return {
           ok: false,
           error: 'NOT NULL violation: University name is required.',
+        };
+      }
+      if (!malePasscode || !femalePasscode) {
+        return {
+          ok: false,
+          error: 'NOT NULL violation: Both Male Passcode and Female Passcode are required.',
+        };
+      }
+      if (malePasscode.toLowerCase() === femalePasscode.toLowerCase()) {
+        return {
+          ok: false,
+          error:
+            'CHECK constraint violation: Male Passcode and Female Passcode cannot be identical.',
         };
       }
       if (current.universities.some((u) => u.uni_name.toLowerCase() === uni_name.toLowerCase())) {
@@ -523,6 +546,8 @@ export function useRelationalDatabase() {
         uni_id: nextId,
         uni_name,
         short_code,
+        malePasscode,
+        femalePasscode,
         ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
         ...(safeImageUrl && payload.isCustomImage ? { isCustomImage: true } : {}),
       };
@@ -558,10 +583,25 @@ export function useRelationalDatabase() {
             .filter((u) => u.uni_id !== payload.uni_id)
             .map((u) => u.short_code)
         );
+      const malePasscode = (payload.malePasscode ?? '').trim();
+      const femalePasscode = (payload.femalePasscode ?? '').trim();
       if (!uni_name) {
         return {
           ok: false,
           error: 'NOT NULL violation: University name is required.',
+        };
+      }
+      if (!malePasscode || !femalePasscode) {
+        return {
+          ok: false,
+          error: 'NOT NULL violation: Both Male Passcode and Female Passcode are required.',
+        };
+      }
+      if (malePasscode.toLowerCase() === femalePasscode.toLowerCase()) {
+        return {
+          ok: false,
+          error:
+            'CHECK constraint violation: Male Passcode and Female Passcode cannot be identical.',
         };
       }
       if (
@@ -595,6 +635,8 @@ export function useRelationalDatabase() {
         uni_id: payload.uni_id,
         uni_name,
         short_code,
+        malePasscode,
+        femalePasscode,
         ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
         ...(safeImageUrl && resolvedIsCustom ? { isCustomImage: true } : {}),
       };
@@ -609,6 +651,8 @@ export function useRelationalDatabase() {
           uni_id: updated.uni_id,
           uni_name: updated.uni_name,
           short_code: updated.short_code,
+          malePasscode: updated.malePasscode,
+          femalePasscode: updated.femalePasscode,
           imageUrl: updated.imageUrl ?? null,
           isCustomImage: updated.isCustomImage ?? null,
         });

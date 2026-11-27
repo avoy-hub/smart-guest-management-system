@@ -7,6 +7,7 @@ import {
   CalendarClock,
   Compass,
   GraduationCap,
+  Lock,
   MapPin,
   Phone,
   ShieldCheck,
@@ -45,9 +46,15 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
   lookupGuestDashboard,
 }) => {
   const lockedUniId = portalSession.lockedUniId ?? portalSession.uniId;
+  const isAutoLoginSession =
+    Boolean(portalSession.isAutoLogin) || !portalSession.lockedGender;
+  const [autoLoginGender, setAutoLoginGender] = useState<AccommodationGender>('Male');
+  const activeGender: AccommodationGender = isAutoLoginSession
+    ? autoLoginGender
+    : (portalSession.lockedGender as AccommodationGender);
+
   const [selectedGuestId, setSelectedGuestId] = useState<number | ''>('');
   const [selectedRole, setSelectedRole] = useState<GuestRole>(portalSession.role ?? 'Student');
-  const [selectedGender, setSelectedGender] = useState<AccommodationGender>('Male');
   const [activeResult, setActiveResult] = useState<GuestLookupResult | null>(null);
   const [lookupError, setLookupError] = useState('');
   const [heroImageFailed, setHeroImageFailed] = useState(false);
@@ -58,7 +65,7 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
     setSelectedGuestId('');
     setActiveResult(null);
     setLookupError('');
-  }, [lockedUniId, portalSession.loggedInAt]);
+  }, [lockedUniId, portalSession.lockedGender, isAutoLoginSession, portalSession.loggedInAt]);
 
   const loggedInUni = useMemo(
     () => db.universities.find((u) => u.uni_id === lockedUniId) ?? null,
@@ -111,7 +118,7 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
       const refreshed = lookupGuestDashboard(
         activeResult.guest.guest_id,
         activeResult.selectedRole,
-        activeResult.selectedGender,
+        activeGender,
         lockedUniId
       );
       setActiveResult(refreshed);
@@ -120,7 +127,7 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
     db,
     activeResult?.guest.guest_id,
     activeResult?.selectedRole,
-    activeResult?.selectedGender,
+    activeGender,
     lockedUniId,
     lookupGuestDashboard,
   ]);
@@ -145,7 +152,7 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
     const res = lookupGuestDashboard(
       selectedGuestId,
       selectedRole,
-      selectedGender,
+      activeGender,
       lockedUniId
     );
     setActiveResult(res);
@@ -157,7 +164,7 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
       const res = lookupGuestDashboard(
         activeResult.guest.guest_id,
         nextRole,
-        activeResult.selectedGender,
+        activeGender,
         lockedUniId
       );
       setActiveResult(res);
@@ -165,7 +172,8 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
   };
 
   const handleSwitchGender = (nextGender: AccommodationGender) => {
-    setSelectedGender(nextGender);
+    if (!isAutoLoginSession) return;
+    setAutoLoginGender(nextGender);
     if (activeResult) {
       const res = lookupGuestDashboard(
         activeResult.guest.guest_id,
@@ -176,6 +184,24 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
       setActiveResult(res);
     }
   };
+
+  const verifiedAccommodation = useMemo(() => {
+    if (!activeResult?.accommodation) return null;
+    const acc = activeResult.accommodation;
+    const norm = (val?: string | null) => (val ?? '').trim().toLowerCase();
+    if (acc.uni_id !== lockedUniId) return null;
+    if (norm(acc.role) !== norm(activeResult.selectedRole)) return null;
+    if (norm(acc.gender) !== norm(activeGender)) return null;
+    if (norm(activeResult.selectedGender) !== norm(activeGender)) return null;
+    if (
+      acc.guest_id !== null &&
+      acc.guest_id !== undefined &&
+      acc.guest_id !== activeResult.guest.guest_id
+    ) {
+      return null;
+    }
+    return acc;
+  }, [activeResult, lockedUniId, activeGender]);
 
   return (
     <div className="space-y-8">
@@ -216,13 +242,31 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                   {bannerUniCode}
                 </span>
               )}
+              {isAutoLoginSession ? (
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-300/40 bg-emerald-950/60 px-2.5 py-1 text-xs font-semibold text-emerald-100 backdrop-blur-xs">
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>All Wings (Male &amp; Female)</span>
+                </span>
+              ) : (
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-semibold backdrop-blur-xs ${
+                    activeGender === 'Male'
+                      ? 'border-indigo-300/40 bg-indigo-950/65 text-indigo-100'
+                      : 'border-rose-300/40 bg-rose-950/65 text-rose-100'
+                  }`}
+                >
+                  <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>{activeGender} Wing</span>
+                </span>
+              )}
             </div>
             <h1 className="font-display mt-3 text-2xl font-bold tracking-tight text-white drop-shadow-xs sm:text-4xl">
               {bannerUniName}
             </h1>
             <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-100 drop-shadow-xs sm:text-base">
-              Find Your Stay &amp; Event Guide — Choose your team, role, and gender below to check
-              your room details, campus directions, and today&apos;s schedule.
+              {isAutoLoginSession
+                ? 'Find Your Stay & Event Guide — Choose your team, role, and gender below to check Male or Female room details, campus directions, and today’s schedule.'
+                : `Find Your Stay & Event Guide — Choose your team and role below to check your ${activeGender.toLowerCase()} room details, campus directions, and today’s schedule.`}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3 text-xs font-medium text-white tabular-nums shrink-0">
@@ -307,31 +351,58 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
               </div>
             </div>
 
-            {/* 4. Gender Toggle */}
-            <div>
-              <span className="block text-xs font-semibold text-slate-700">Gender</span>
-              <div className="mt-1.5 grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1">
-                {(['Male', 'Female'] as AccommodationGender[]).map((gender) => {
-                  const active = selectedGender === gender;
-                  return (
-                    <button
-                      key={gender}
-                      type="button"
-                      onClick={() => handleSwitchGender(gender)}
-                      className={`min-h-[40px] rounded-md px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                        active
-                          ? gender === 'Male'
-                            ? 'bg-[#2563EB] text-white shadow-xs'
-                            : 'bg-rose-600 text-white shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {gender}
-                    </button>
-                  );
-                })}
+            {/* 3. Gender Selection (Auto Login) OR Read-Only Passcode-Locked Badges (Regular Guest) */}
+            {isAutoLoginSession ? (
+              <div>
+                <span className="block text-xs font-semibold text-slate-700">Gender</span>
+                <div className="mt-1.5 grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1">
+                  {(['Male', 'Female'] as AccommodationGender[]).map((gender) => {
+                    const active = activeGender === gender;
+                    return (
+                      <button
+                        key={gender}
+                        type="button"
+                        onClick={() => handleSwitchGender(gender)}
+                        className={`min-h-[40px] rounded-md px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                          active
+                            ? gender === 'Male'
+                              ? 'bg-[#2563EB] text-white shadow-xs'
+                              : 'bg-rose-600 text-white shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {gender}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
+            ) : (
+              <div>
+                <span className="block text-xs font-semibold text-slate-700">
+                  Locked Passcode Access
+                </span>
+                <div className="mt-1.5 flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
+                  <span className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-bold text-[#0B136B]">
+                    <Lock className="h-3 w-3 shrink-0 text-[#2563EB]" aria-hidden="true" />
+                    <span>{bannerUniCode || bannerUniName}</span>
+                  </span>
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-bold ${
+                      activeGender === 'Male'
+                        ? 'border-indigo-200 bg-indigo-100 text-indigo-800'
+                        : 'border-rose-200 bg-rose-100 text-rose-800'
+                    }`}
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{activeGender} Only</span>
+                  </span>
+                </div>
+                <p className="mt-1.5 text-[11px] text-slate-500">
+                  Automatically locked by your verified university passcode.
+                </p>
+              </div>
+            )}
 
             {lookupError && (
               <div
@@ -389,11 +460,16 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                     <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-100 text-indigo-700">
                       <ShieldCheck className="h-4 w-4" aria-hidden="true" />
                     </span>
-                    <span>Separate Male &amp; Female Wings</span>
+                    <span>
+                      {isAutoLoginSession
+                        ? 'Separate Male & Female Wings'
+                        : `${activeGender} Wing Housing`}
+                    </span>
                   </div>
                   <p className="mt-2 text-xs leading-relaxed text-slate-600">
-                    Fresh-up lounges and overnight halls are arranged in dedicated Male and Female
-                    buildings for every guest.
+                    {isAutoLoginSession
+                      ? 'Fresh-up lounges and overnight halls are arranged in dedicated Male and Female buildings for every guest.'
+                      : `Your passcode locks room visibility strictly to ${activeGender} Wing fresh-up lounges and overnight halls.`}
                   </p>
                 </div>
                 <div className="p-5">
@@ -468,10 +544,10 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                 </div>
               </div>
 
-              {/* Accommodation Section: Soft Indigo / Blue Tinted Cards */}
-              {activeResult.accommodation ? (
+              {/* Accommodation Section: Soft Indigo / Blue Tinted Cards (Strictly Gender-Isolated) */}
+              {verifiedAccommodation ? (
                 <div className="space-y-4">
-                  {/* Header + Role & Gender Switchers */}
+                  {/* Header + Role Switcher (Strict Same-Gender Only) */}
                   <div className="flex flex-col gap-3 rounded-2xl border border-indigo-200 bg-white p-4 shadow-xs sm:flex-row sm:items-center sm:justify-between sm:px-6">
                     <div className="flex items-center gap-3">
                       <span
@@ -521,31 +597,33 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                         })}
                       </div>
 
-                      <div
-                        role="group"
-                        aria-label="Switch Gender Room"
-                        className="flex items-center gap-1 rounded-lg bg-slate-100 p-1"
-                      >
-                        {(['Male', 'Female'] as AccommodationGender[]).map((g) => {
-                          const active = activeResult.selectedGender === g;
-                          return (
-                            <button
-                              key={g}
-                              type="button"
-                              onClick={() => handleSwitchGender(g)}
-                              className={`min-h-[34px] rounded-md px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
-                                active
-                                  ? g === 'Male'
-                                    ? 'bg-[#2563EB] text-white shadow-xs'
-                                    : 'bg-rose-600 text-white shadow-xs'
-                                  : 'text-slate-600 hover:text-slate-900'
-                              }`}
-                            >
-                              {g} Room
-                            </button>
-                          );
-                        })}
-                      </div>
+                      {isAutoLoginSession && (
+                        <div
+                          role="group"
+                          aria-label="Switch Gender Room"
+                          className="flex items-center gap-1 rounded-lg bg-slate-100 p-1"
+                        >
+                          {(['Male', 'Female'] as AccommodationGender[]).map((g) => {
+                            const active = activeResult.selectedGender === g;
+                            return (
+                              <button
+                                key={g}
+                                type="button"
+                                onClick={() => handleSwitchGender(g)}
+                                className={`min-h-[34px] rounded-md px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                                  active
+                                    ? g === 'Male'
+                                      ? 'bg-[#2563EB] text-white shadow-xs'
+                                      : 'bg-rose-600 text-white shadow-xs'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                              >
+                                {g} Room
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -562,14 +640,14 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                         </span>
                       </div>
                       <p className="mt-3 text-base font-bold text-slate-900">
-                        {activeResult.accommodation.rest_building}
+                        {verifiedAccommodation.rest_building}
                       </p>
                       <div className="mt-4 flex items-center justify-between border-t border-indigo-200/80 pt-3">
                         <span className="text-xs font-medium text-indigo-900/80">
                           Room Number
                         </span>
                         <span className="rounded-md bg-white px-2.5 py-1 font-mono text-sm font-bold text-indigo-700 shadow-2xs tabular-nums">
-                          {activeResult.accommodation.rest_room}
+                          {verifiedAccommodation.rest_room}
                         </span>
                       </div>
                     </div>
@@ -585,17 +663,17 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                         </span>
                       </div>
                       <p className="mt-3 text-base font-bold text-slate-900">
-                        {activeResult.accommodation.night_building}
+                        {verifiedAccommodation.night_building}
                       </p>
                       <div className="mt-4 flex items-center justify-between border-t border-blue-200/80 pt-3">
                         <span className="text-xs font-medium text-blue-950/80">
                           Floor:{' '}
                           <strong className="font-semibold text-slate-900">
-                            {activeResult.accommodation.night_floor}
+                            {verifiedAccommodation.night_floor}
                           </strong>
                         </span>
                         <span className="rounded-md bg-white px-2.5 py-1 font-mono text-sm font-bold text-[#2563EB] shadow-2xs tabular-nums">
-                          {activeResult.accommodation.night_room}
+                          {verifiedAccommodation.night_room}
                         </span>
                       </div>
                     </div>
@@ -611,7 +689,7 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                         <span>Walking Directions from Main Gate</span>
                       </div>
                       <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                        {activeResult.accommodation.gate_direction}
+                        {verifiedAccommodation.gate_direction}
                       </p>
                     </div>
 
@@ -619,17 +697,17 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                       <div>
                         <p className="text-xs text-slate-500">Your Hall Volunteer</p>
                         <p className="text-sm font-bold text-slate-900">
-                          {activeResult.accommodation.volunteer_name}
+                          {verifiedAccommodation.volunteer_name}
                         </p>
                       </div>
                       <a
-                        href={`tel:${activeResult.accommodation.volunteer_phone}`}
+                        href={`tel:${verifiedAccommodation.volunteer_phone}`}
                         className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-blue-700 whitespace-nowrap"
                       >
                         <Phone className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>Call Volunteer</span>
                         <span className="font-mono tabular-nums text-blue-100">
-                          {activeResult.accommodation.volunteer_phone}
+                          {verifiedAccommodation.volunteer_phone}
                         </span>
                       </a>
                     </div>
@@ -640,17 +718,20 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div>
                       <h3 className="font-display text-sm font-bold text-amber-950">
-                        No {activeResult.selectedGender} {activeResult.selectedRole} Room Listed Yet
+                        No Accommodation Assigned
                       </h3>
                       <p className="mt-1 text-xs text-amber-900">
-                        We haven&apos;t posted the {activeResult.selectedGender}{' '}
-                        {activeResult.selectedRole.toLowerCase()} room for this team yet. Please
-                        check with the Guest Desk at the Main Gate.
+                        No accommodation assigned for your selected role and gender. Please check
+                        with the Guest Desk at the Main Gate.
                       </p>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 self-start">
-                      <div className="flex items-center gap-1 rounded-lg bg-amber-100 p-1">
+                      <div
+                        role="group"
+                        aria-label="Switch Role"
+                        className="flex items-center gap-1 rounded-lg bg-amber-100 p-1"
+                      >
                         {(['Student', 'Teacher'] as GuestRole[]).map((r) => (
                           <button
                             key={r}
@@ -666,22 +747,29 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                           </button>
                         ))}
                       </div>
-                      <div className="flex items-center gap-1 rounded-lg bg-amber-100 p-1">
-                        {(['Male', 'Female'] as AccommodationGender[]).map((g) => (
-                          <button
-                            key={g}
-                            type="button"
-                            onClick={() => handleSwitchGender(g)}
-                            className={`min-h-[34px] rounded-md px-3 py-1 text-xs font-semibold ${
-                              activeResult.selectedGender === g
-                                ? 'bg-amber-900 text-white'
-                                : 'text-amber-900 hover:bg-amber-200/70'
-                            }`}
-                          >
-                            {g} Room
-                          </button>
-                        ))}
-                      </div>
+
+                      {isAutoLoginSession && (
+                        <div
+                          role="group"
+                          aria-label="Switch Gender Room"
+                          className="flex items-center gap-1 rounded-lg bg-amber-100 p-1"
+                        >
+                          {(['Male', 'Female'] as AccommodationGender[]).map((g) => (
+                            <button
+                              key={g}
+                              type="button"
+                              onClick={() => handleSwitchGender(g)}
+                              className={`min-h-[34px] rounded-md px-3 py-1 text-xs font-semibold ${
+                                activeResult.selectedGender === g
+                                  ? 'bg-amber-900 text-white'
+                                  : 'text-amber-900 hover:bg-amber-200/70'
+                              }`}
+                            >
+                              {g} Room
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
