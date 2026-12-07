@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -19,6 +19,7 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
+import { useNavHistory } from '../context/NavHistoryContext';
 import { ThemeMode, useTheme } from '../context/ThemeContext';
 import {
   AdminLoginHistoryEntry,
@@ -108,6 +109,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [showAllHistoryPanel, setShowAllHistoryPanel] = useState(true);
   const [historyFilter, setHistoryFilter] = useState('');
 
+  const subLayerTokenRef = useRef<number | undefined>(undefined);
+  const { replaceTopLayer, dismissLayer, requestStepBack } = useNavHistory();
+
   useEffect(() => {
     if (!isAdmin) return;
     setIsLoadingAdmins(true);
@@ -186,6 +190,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setEditingPasswordKey(rtdbKey);
     setReplacementPassword('');
     setShowReplacementPassword(false);
+    subLayerTokenRef.current = replaceTopLayer('admin-settings-sub', 'admin-settings-sub', () => {
+      subLayerTokenRef.current = undefined;
+      setEditingPasswordKey(null);
+      setReplacementPassword('');
+    });
   };
 
   const handleSavePasswordReset = async (rtdbKey: string, email: string) => {
@@ -201,6 +210,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setEditingPasswordKey(null);
       setReplacementPassword('');
       setShowReplacementPassword(false);
+      if (subLayerTokenRef.current !== undefined) {
+        dismissLayer('admin-settings-sub', subLayerTokenRef.current);
+        subLayerTokenRef.current = undefined;
+      }
       setAdminFeedback({
         type: 'ok',
         text: `Password updated for ${email}.`,
@@ -229,6 +242,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       if (editingPasswordKey === rtdbKey) {
         setEditingPasswordKey(null);
       }
+      subLayerTokenRef.current = undefined;
       onSelfRemoved?.();
     } catch {
       setAdminFeedback({
@@ -688,11 +702,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                           <button
                             type="button"
-                            onClick={() =>
-                              isEditingPassword
-                                ? setEditingPasswordKey(null)
-                                : handleStartPasswordReset(rtdbKey)
-                            }
+                            onClick={() => {
+                              if (isEditingPassword) {
+                                if (!requestStepBack('admin-settings-sub')) {
+                                  setEditingPasswordKey(null);
+                                  setReplacementPassword('');
+                                }
+                              } else {
+                                handleStartPasswordReset(rtdbKey);
+                              }
+                            }}
                             className="inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                           >
                             <KeyRound className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -704,9 +723,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               type="button"
                               onClick={() => {
                                 setEditingPasswordKey(null);
-                                setConfirmRemoveKey((prev) =>
-                                  prev === rtdbKey ? null : rtdbKey
-                                );
+                                if (confirmRemoveKey === rtdbKey) {
+                                  if (!requestStepBack('admin-settings-sub')) {
+                                    setConfirmRemoveKey(null);
+                                  }
+                                } else {
+                                  setConfirmRemoveKey(rtdbKey);
+                                  subLayerTokenRef.current = replaceTopLayer(
+                                    'admin-settings-sub',
+                                    'admin-settings-sub',
+                                    () => {
+                                      subLayerTokenRef.current = undefined;
+                                      setConfirmRemoveKey(null);
+                                    }
+                                  );
+                                }
                               }}
                               aria-expanded={isConfirmingLeave}
                               aria-label="Leave admin role"
@@ -744,7 +775,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             <button
                               type="button"
                               disabled={removingKey === rtdbKey}
-                              onClick={() => setConfirmRemoveKey(null)}
+                              onClick={() => {
+                                if (!requestStepBack('admin-settings-sub')) {
+                                  setConfirmRemoveKey(null);
+                                }
+                              }}
                               className="inline-flex min-h-[36px] cursor-pointer items-center rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
                             >
                               Cancel
@@ -850,8 +885,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 type="button"
                                 disabled={isUpdatingPassword}
                                 onClick={() => {
-                                  setEditingPasswordKey(null);
-                                  setReplacementPassword('');
+                                  if (!requestStepBack('admin-settings-sub')) {
+                                    setEditingPasswordKey(null);
+                                    setReplacementPassword('');
+                                  }
                                 }}
                                 className="inline-flex min-h-[36px] cursor-pointer items-center rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
                               >

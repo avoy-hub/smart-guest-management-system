@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import type { PortalSession } from '../App';
+import { useNavHistory } from '../context/NavHistoryContext';
 import {
   AuthorizedAdminEntry,
   findAuthorizedAdminEntry,
@@ -143,6 +144,9 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
   const passcodeInputRef = useRef<HTMLInputElement>(null);
   const lastLookedUpEmailRef = useRef<string>('');
   const emailLookupCounterRef = useRef(0);
+  const otpLayerTokenRef = useRef<number | undefined>(undefined);
+  const step2LayerTokenRef = useRef<number | undefined>(undefined);
+  const { pushLayer, replaceTopLayer, dismissLayer, requestStepBack } = useNavHistory();
 
   const sortedUniversities = useMemo(
     () => [...universities].sort((a, b) => a.uni_name.localeCompare(b.uni_name)),
@@ -208,11 +212,15 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
     if (pendingOtp && !universities.some((u) => u.uni_id === pendingOtp.university.uni_id)) {
       setPendingOtp(null);
       setPinInput('');
+      dismissLayer('login-otp', otpLayerTokenRef.current);
+      otpLayerTokenRef.current = undefined;
     }
     if (step2Context && !universities.some((u) => u.uni_id === step2Context.university.uni_id)) {
       setStep2Context(null);
+      dismissLayer('login-step2', step2LayerTokenRef.current);
+      step2LayerTokenRef.current = undefined;
     }
-  }, [isLoading, universities, selectedUniId, pendingOtp, step2Context]);
+  }, [isLoading, universities, selectedUniId, pendingOtp, step2Context, dismissLayer]);
 
   useEffect(() => {
     if (pendingOtp) {
@@ -389,6 +397,15 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
       expiresAt: Date.now() + PIN_TTL_MS,
       ...(isAdminUniversal ? { isAdminUniversal: true } : {}),
     });
+    if (!pendingOtp) {
+      otpLayerTokenRef.current = pushLayer('login-otp', () => {
+        otpLayerTokenRef.current = undefined;
+        setPendingOtp(null);
+        setPinInput('');
+        setResendNotice('');
+        setError('');
+      });
+    }
     setPinInput('');
     setResendNotice(
       isResend ? `A new 4-digit OTP code has been sent to ${normalizedEmail}.` : ''
@@ -479,6 +496,13 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
           university: lockedUni,
           ...(record.gender ? { lockedGender: record.gender } : {}),
         });
+        step2LayerTokenRef.current = pushLayer('login-step2', () => {
+          step2LayerTokenRef.current = undefined;
+          setStep2Context(null);
+          setPasscode('');
+          setShowPasscode(false);
+          setError('');
+        });
         return;
       }
 
@@ -538,6 +562,7 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
         setLockedRecord(null);
         lastLookedUpEmailRef.current = activeAdmin.record.email;
         setPendingOtp(null);
+        otpLayerTokenRef.current = undefined;
         setPinInput('');
         setResendNotice('');
         setSelectedGender('');
@@ -546,6 +571,13 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
           email: activeAdmin.record.email,
           university: pendingOtp.university,
           isAdminUniversal: true,
+        });
+        step2LayerTokenRef.current = replaceTopLayer('login-otp', 'login-step2', () => {
+          step2LayerTokenRef.current = undefined;
+          setStep2Context(null);
+          setPasscode('');
+          setShowPasscode(false);
+          setError('');
         });
         return;
       }
@@ -561,6 +593,8 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
         setError(saveRes.error);
         setPendingOtp(null);
         setPinInput('');
+        dismissLayer('login-otp', otpLayerTokenRef.current);
+        otpLayerTokenRef.current = undefined;
         return;
       }
 
@@ -568,6 +602,7 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
       setLockedRecord(savedRecord);
       lastLookedUpEmailRef.current = savedRecord.email;
       setPendingOtp(null);
+      otpLayerTokenRef.current = undefined;
       setPinInput('');
       setResendNotice('');
 
@@ -582,6 +617,13 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
         email: savedRecord.email,
         university: pendingOtp.university,
         ...(savedRecord.gender ? { lockedGender: savedRecord.gender } : {}),
+      });
+      step2LayerTokenRef.current = replaceTopLayer('login-otp', 'login-step2', () => {
+        step2LayerTokenRef.current = undefined;
+        setStep2Context(null);
+        setPasscode('');
+        setShowPasscode(false);
+        setError('');
       });
     } catch (err) {
       setError(
@@ -1106,10 +1148,12 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
                     type="button"
                     disabled={isVerifyingOtp || isSendingOtp}
                     onClick={() => {
-                      setPendingOtp(null);
-                      setPinInput('');
-                      setResendNotice('');
-                      setError('');
+                      if (!requestStepBack('login-otp')) {
+                        setPendingOtp(null);
+                        setPinInput('');
+                        setResendNotice('');
+                        setError('');
+                      }
                     }}
                     className="inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-semibold text-slate-600 hover:bg-white/80 hover:text-slate-900 disabled:opacity-50"
                   >
@@ -1305,10 +1349,12 @@ export const LoginGateScreen: React.FC<LoginGateScreenProps> = ({
                 type="button"
                 disabled={isLoggingIn}
                 onClick={() => {
-                  setStep2Context(null);
-                  setPasscode('');
-                  setShowPasscode(false);
-                  setError('');
+                  if (!requestStepBack('login-step2')) {
+                    setStep2Context(null);
+                    setPasscode('');
+                    setShowPasscode(false);
+                    setError('');
+                  }
                 }}
                 className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
               >

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -16,6 +16,7 @@ import {
   Unlock,
   X,
 } from 'lucide-react';
+import { useNavHistory } from '../context/NavHistoryContext';
 import { VerifiedGuestEntry } from '../db/lockedEmails';
 import { AdminTableTab } from './AdminTopNav';
 import { TypedDeleteConfirmModal } from './TypedDeleteConfirmModal';
@@ -241,7 +242,11 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     });
   }, [verifiedGuests, verifiedGuestQuery, db.universities]);
 
-  const closeForm = () => {
+  const formLayerTokenRef = useRef<number | undefined>(undefined);
+  const modalLayerTokenRef = useRef<number | undefined>(undefined);
+  const { pushLayer, replaceTopLayer, dismissLayer, requestStepBack } = useNavHistory();
+
+  const closeFormStateOnly = useCallback(() => {
     setShowForm(false);
     setEditingUniId(null);
     setUniName('');
@@ -253,12 +258,40 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     setEditingAccId(null);
     setEditingMealId(null);
     setEditingEventId(null);
+  }, []);
+
+  const closeFormViaBack = () => {
+    if (!requestStepBack('admin-form')) {
+      closeFormStateOnly();
+    }
+  };
+
+  const closeFormAndDismiss = () => {
+    closeFormStateOnly();
+    if (formLayerTokenRef.current !== undefined) {
+      dismissLayer('admin-form', formLayerTokenRef.current);
+      formLayerTokenRef.current = undefined;
+    }
+  };
+
+  const openFormLayer = () => {
+    if (!showForm) {
+      setShowForm(true);
+      formLayerTokenRef.current = pushLayer('admin-form', () => {
+        formLayerTokenRef.current = undefined;
+        closeFormStateOnly();
+      });
+    } else {
+      setShowForm(true);
+    }
   };
 
   useEffect(() => {
-    closeForm();
+    closeFormStateOnly();
+    formLayerTokenRef.current = undefined;
+    modalLayerTokenRef.current = undefined;
     setFeedback(null);
-  }, [activeTable]);
+  }, [activeTable, closeFormStateOnly]);
 
   const handleActionResult = async (
     resPromise: Promise<DbActionResult<unknown>> | DbActionResult<unknown>,
@@ -267,7 +300,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     const res = await resPromise;
     if (res.ok) {
       setFeedback({ type: 'ok', text: successMsg });
-      closeForm();
+      closeFormAndDismiss();
     } else {
       setFeedback({ type: 'err', text: res.error ?? 'Database constraint error.' });
     }
@@ -278,8 +311,17 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     const { rowKey, action, successMsg } = pendingRowDelete;
     setDeletingKey(rowKey);
     try {
-      await handleActionResult(action(), successMsg);
-      setPendingRowDelete(null);
+      const res = await action();
+      if (res.ok) {
+        setFeedback({ type: 'ok', text: successMsg });
+        setPendingRowDelete(null);
+        if (modalLayerTokenRef.current !== undefined) {
+          dismissLayer('admin-modal', modalLayerTokenRef.current);
+          modalLayerTokenRef.current = undefined;
+        }
+      } else {
+        setFeedback({ type: 'err', text: res.error ?? 'Database constraint error.' });
+      }
     } finally {
       setDeletingKey(null);
     }
@@ -297,6 +339,14 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     return { linkedTeams, linkedAccommodations };
   };
 
+  const openRowDeleteModal = (payload: NonNullable<typeof pendingRowDelete>) => {
+    setPendingRowDelete(payload);
+    modalLayerTokenRef.current = pushLayer('admin-modal', () => {
+      modalLayerTokenRef.current = undefined;
+      setPendingRowDelete(null);
+    });
+  };
+
   const handleOpenUniversityDelete = (uni: University) => {
     const { linkedTeams, linkedAccommodations } = getLinkedChildrenForUniversity(uni.uni_id);
     if (linkedTeams.length > 0 || linkedAccommodations.length > 0) {
@@ -305,6 +355,10 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         uni,
         teamCount: linkedTeams.length,
         accCount: linkedAccommodations.length,
+      });
+      modalLayerTokenRef.current = pushLayer('admin-modal', () => {
+        modalLayerTokenRef.current = undefined;
+        setRestrictedUniDelete(null);
       });
       setFeedback({
         type: 'err',
@@ -322,6 +376,10 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       teamCount: 0,
       accCount: 0,
     });
+    modalLayerTokenRef.current = pushLayer('admin-modal', () => {
+      modalLayerTokenRef.current = undefined;
+      setPendingUniDelete(null);
+    });
   };
 
   const handleConfirmUniversityDelete = async () => {
@@ -334,6 +392,10 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         uni,
         teamCount: linkedTeams.length,
         accCount: linkedAccommodations.length,
+      });
+      modalLayerTokenRef.current = replaceTopLayer('admin-modal', 'admin-modal', () => {
+        modalLayerTokenRef.current = undefined;
+        setRestrictedUniDelete(null);
       });
       setFeedback({
         type: 'err',
@@ -348,8 +410,17 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     setDeletingKey(`uni-${uni.uni_id}`);
     try {
       const sqlNote = `DELETE FROM Universities WHERE uni_id=${uni.uni_id};`;
-      await handleActionResult(deleteUniversity(uni.uni_id, false), sqlNote);
-      setPendingUniDelete(null);
+      const res = await deleteUniversity(uni.uni_id, false);
+      if (res.ok) {
+        setFeedback({ type: 'ok', text: sqlNote });
+        setPendingUniDelete(null);
+        if (modalLayerTokenRef.current !== undefined) {
+          dismissLayer('admin-modal', modalLayerTokenRef.current);
+          modalLayerTokenRef.current = undefined;
+        }
+      } else {
+        setFeedback({ type: 'err', text: res.error ?? 'Database constraint error.' });
+      }
     } finally {
       setDeletingKey(null);
     }
@@ -413,7 +484,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       setEventBuilding('');
       setEventRoom('');
     }
-    setShowForm(true);
+    openFormLayer();
   };
 
   const startEditUni = (u: University) => {
@@ -424,7 +495,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     setMalePasscode(u.malePasscode ?? '');
     setFemalePasscode(u.femalePasscode ?? '');
     setCustomPhotoUrl(u.imageUrl ?? '');
-    setShowForm(true);
+    openFormLayer();
   };
 
   const startEditGuest = (g: GuestTeam) => {
@@ -434,7 +505,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     setTeamName(g.team_name);
     setCoachName(g.coach_name);
     setContactNo(g.contact_no);
-    setShowForm(true);
+    openFormLayer();
   };
 
   const startEditAcc = (a: Accommodation) => {
@@ -452,7 +523,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     setGateDirection(a.gate_direction);
     setVolunteerName(a.volunteer_name);
     setVolunteerPhone(a.volunteer_phone);
-    setShowForm(true);
+    openFormLayer();
   };
 
   const startEditMeal = (m: Meal) => {
@@ -462,7 +533,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     setMealTime(m.meal_time);
     setMealBuilding(m.building_name);
     setMealVenue(m.room_or_venue);
-    setShowForm(true);
+    openFormLayer();
   };
 
   const startEditEvent = (ev: EventSchedule) => {
@@ -473,7 +544,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     setEventTime(ev.start_time);
     setEventBuilding(ev.building_name);
     setEventRoom(ev.room_no);
-    setShowForm(true);
+    openFormLayer();
   };
 
   const tabs: { id: AdminTableTab; label: string; count: number }[] = [
@@ -519,7 +590,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 type="button"
                 onClick={() => {
                   setActiveTable(t.id);
-                  closeForm();
+                  closeFormStateOnly();
                   setFeedback(null);
                 }}
                 className={`min-h-[38px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap tabular-nums ${
@@ -615,7 +686,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             </h2>
             <button
               type="button"
-              onClick={closeForm}
+              onClick={closeFormViaBack}
               className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
               aria-label="Close form"
             >
@@ -836,7 +907,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 <button
                   type="button"
                   disabled={isSavingUni}
-                  onClick={closeForm}
+                  onClick={closeFormViaBack}
                   className="min-h-[42px] rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
                   Cancel
@@ -948,7 +1019,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={closeForm}
+                  onClick={closeFormViaBack}
                   className="min-h-[42px] rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
                   Cancel
@@ -1216,7 +1287,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={closeForm}
+                  onClick={closeFormViaBack}
                   className="min-h-[42px] rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
                   Cancel
@@ -1323,7 +1394,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={closeForm}
+                  onClick={closeFormViaBack}
                   className="min-h-[42px] rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
                   Cancel
@@ -1442,7 +1513,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={closeForm}
+                  onClick={closeFormViaBack}
                   className="min-h-[42px] rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
                   Cancel
@@ -1705,7 +1776,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                                         ? ` ${uniDefaultAccCount} university-wide default accommodation record(s) (guest_id IS NULL) will remain preserved.`
                                         : ''
                                     }`;
-                              setPendingRowDelete({
+                              openRowDeleteModal({
                                 rowKey: `guest-${g.guest_id}`,
                                 recordSummary: `Team "${g.team_name}" (${getUniCode(g.uni_id)})`,
                                 requiredPhrase: 'I want to delete my team',
@@ -1802,7 +1873,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                             type="button"
                             disabled={deletingKey === `acc-${a.acc_id}`}
                             onClick={() =>
-                              setPendingRowDelete({
+                              openRowDeleteModal({
                                 rowKey: `acc-${a.acc_id}`,
                                 recordSummary: `${getUniCode(a.uni_id)} · ${a.role} · ${a.gender} Wing (${a.rest_room} / ${a.night_room})`,
                                 requiredPhrase: 'I want to delete my accommodation',
@@ -1865,7 +1936,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                             type="button"
                             disabled={deletingKey === `meal-${m.meal_id}`}
                             onClick={() =>
-                              setPendingRowDelete({
+                              openRowDeleteModal({
                                 rowKey: `meal-${m.meal_id}`,
                                 recordSummary: `${m.meal_type} (${m.meal_time}) · ${m.building_name}`,
                                 requiredPhrase: 'I want to delete my meal',
@@ -1934,7 +2005,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                             type="button"
                             disabled={deletingKey === `event-${ev.event_id}`}
                             onClick={() =>
-                              setPendingRowDelete({
+                              openRowDeleteModal({
                                 rowKey: `event-${ev.event_id}`,
                                 recordSummary: `${ev.event_title} (${ev.event_type} · ${ev.start_time})`,
                                 requiredPhrase: 'I want to delete my event',
@@ -2069,7 +2140,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                                 type="button"
                                 disabled={deletingKey === `verified-${rtdbKey}`}
                                 onClick={() =>
-                                  setPendingRowDelete({
+                                  openRowDeleteModal({
                                     rowKey: `verified-${rtdbKey}`,
                                     recordSummary: `${record.name ? `${record.name} · ` : ''}${record.email} (${displayShortCode})`,
                                     requiredPhrase: 'I want to unlock this guest',
@@ -2104,7 +2175,11 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         university={restrictedUniDelete?.uni ?? null}
         linkedTeamsCount={restrictedUniDelete?.teamCount ?? 0}
         linkedAccommodationsCount={restrictedUniDelete?.accCount ?? 0}
-        onClose={() => setRestrictedUniDelete(null)}
+        onClose={() => {
+          if (!requestStepBack('admin-modal')) {
+            setRestrictedUniDelete(null);
+          }
+        }}
       />
 
       {/* University Delete Confirmation Modal (only when 0 linked teams and 0 linked accommodations) */}
@@ -2115,7 +2190,12 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         isDeleting={
           pendingUniDelete !== null && deletingKey === `uni-${pendingUniDelete.uni.uni_id}`
         }
-        onCancel={() => !deletingKey && setPendingUniDelete(null)}
+        onCancel={() => {
+          if (deletingKey) return;
+          if (!requestStepBack('admin-modal')) {
+            setPendingUniDelete(null);
+          }
+        }}
         onConfirm={handleConfirmUniversityDelete}
         description={
           pendingUniDelete && (
@@ -2139,7 +2219,12 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         isDeleting={
           pendingRowDelete !== null && deletingKey === pendingRowDelete.rowKey
         }
-        onCancel={() => !deletingKey && setPendingRowDelete(null)}
+        onCancel={() => {
+          if (deletingKey) return;
+          if (!requestStepBack('admin-modal')) {
+            setPendingRowDelete(null);
+          }
+        }}
         onConfirm={handleConfirmRowDelete}
         description={
           pendingRowDelete && (

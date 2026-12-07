@@ -18,7 +18,9 @@ import {
   UserCheck,
   Utensils,
 } from 'lucide-react';
+import { useRef } from 'react';
 import type { GuestPortalSession } from '../App';
+import { useNavHistory } from '../context/NavHistoryContext';
 import {
   AccommodationGender,
   DatabaseState,
@@ -75,6 +77,10 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
   const [switchError, setSwitchError] = useState('');
   const [isSwitchingPreview, setIsSwitchingPreview] = useState(false);
 
+  const teamLayerTokenRef = useRef<number | undefined>(undefined);
+  const switcherLayerTokenRef = useRef<number | undefined>(undefined);
+  const { pushLayer, dismissLayer, requestStepBack } = useNavHistory();
+
   // Reset team selection whenever a new user session logs in or switches preview target
   useEffect(() => {
     setSelectedGuestId('');
@@ -85,11 +91,16 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
     setSwitchPasscode('');
     setSwitchError('');
     setShowSwitchPasscode(false);
+    if (teamLayerTokenRef.current !== undefined) {
+      dismissLayer('guest-team', teamLayerTokenRef.current);
+      teamLayerTokenRef.current = undefined;
+    }
   }, [
     lockedUniId,
     activeGender,
     portalSession.lockedGender,
     portalSession.loggedInAt,
+    dismissLayer,
   ]);
 
   const loggedInUni = useMemo(
@@ -162,6 +173,10 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
     setSelectedGuestId(nextGuestId);
     if (nextGuestId === '') {
       setActiveResult(null);
+      if (teamLayerTokenRef.current !== undefined) {
+        dismissLayer('guest-team', teamLayerTokenRef.current);
+        teamLayerTokenRef.current = undefined;
+      }
     }
     if (lookupError) setLookupError('');
   };
@@ -180,7 +195,14 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
       activeGender,
       lockedUniId
     );
+    const wasNull = activeResult === null;
     setActiveResult(res);
+    if (wasNull && res) {
+      teamLayerTokenRef.current = pushLayer('guest-team', () => {
+        teamLayerTokenRef.current = undefined;
+        setActiveResult(null);
+      });
+    }
   };
 
   const handleSwitchRole = (nextRole: GuestRole) => {
@@ -219,6 +241,10 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
         return;
       }
       setIsSwitcherOpen(false);
+      if (switcherLayerTokenRef.current !== undefined) {
+        dismissLayer('guest-switcher', switcherLayerTokenRef.current);
+        switcherLayerTokenRef.current = undefined;
+      }
       setSwitchPasscode('');
       setShowSwitchPasscode(false);
     } finally {
@@ -413,11 +439,21 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        if (isSwitcherOpen) {
+                          if (!requestStepBack('guest-switcher')) {
+                            setIsSwitcherOpen(false);
+                          }
+                          return;
+                        }
                         setSwitchUniId(lockedUniId);
                         setSwitchGender(activeGender);
                         setSwitchPasscode('');
                         setSwitchError('');
-                        setIsSwitcherOpen((prev) => !prev);
+                        setIsSwitcherOpen(true);
+                        switcherLayerTokenRef.current = pushLayer('guest-switcher', () => {
+                          switcherLayerTokenRef.current = undefined;
+                          setIsSwitcherOpen(false);
+                        });
                       }}
                       className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-semibold text-[#059669] hover:underline dark:text-emerald-400"
                     >
@@ -615,9 +651,11 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                   type="button"
                   disabled={isSwitchingPreview}
                   onClick={() => {
-                    setIsSwitcherOpen(false);
                     setSwitchPasscode('');
                     setSwitchError('');
+                    if (!requestStepBack('guest-switcher')) {
+                      setIsSwitcherOpen(false);
+                    }
                   }}
                   className="inline-flex min-h-[36px] cursor-pointer items-center rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
                 >
@@ -734,7 +772,11 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={() => setActiveResult(null)}
+                    onClick={() => {
+                      if (!requestStepBack('guest-team')) {
+                        setActiveResult(null);
+                      }
+                    }}
                     className="min-h-[40px] self-start rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                   >
                     Change Team

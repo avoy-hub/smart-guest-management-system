@@ -296,10 +296,10 @@ export const AdminTopNav: React.FC<AdminTopNavProps> = ({
                       {trimmedName || (trimmedEmail ? 'Authorized Admin' : 'Admin Session')}
                     </p>
                     <p
-                      title={trimmedEmail || 'Quick Auto Login'}
+                      title={trimmedEmail || 'Authorized Admin'}
                       className="mt-0.5 truncate font-mono text-[11px] text-slate-500 dark:text-slate-400"
                     >
-                      {trimmedEmail || 'Quick Auto Login'}
+                      {trimmedEmail || 'Authorized Admin'}
                     </p>
 
                     {trimmedEmail && onUpdateAdminPhoto && (

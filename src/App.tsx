@@ -13,6 +13,7 @@ import { LogoutConfirmModal } from './components/LogoutConfirmModal';
 import { ScheduleMealsView } from './components/ScheduleMealsView';
 import { SettingsView } from './components/SettingsView';
 import { ActiveTab, TopNav } from './components/TopNav';
+import { NavHistoryProvider, useNavHistory } from './context/NavHistoryContext';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
 import {
   AuthorizedAdminEntry,
@@ -25,7 +26,7 @@ import { useRelationalDatabase } from './db/relationalEngine';
 import { AccommodationGender, GuestRole, University } from './db/types';
 import { isSafeImageUrl } from './utils/universityImageFetcher';
 
-const LEGACY_PORTAL_SESSION_KEY = 'smart_guest_portal_session';
+const PORTAL_SESSION_KEY = 'smart_guest_portal_session';
 
 function isAdminPathname(pathname: string): boolean {
   return pathname.toLowerCase().startsWith('/admin');
@@ -56,23 +57,146 @@ export interface AdminPortalSession {
 
 export type PortalSession = GuestPortalSession | AdminPortalSession;
 
-function clearLegacyStoredSession(): null {
+function clearStoredPortalSession(): void {
   try {
-    window.localStorage.removeItem(LEGACY_PORTAL_SESSION_KEY);
-    window.sessionStorage.removeItem(LEGACY_PORTAL_SESSION_KEY);
+    window.localStorage.removeItem(PORTAL_SESSION_KEY);
+    window.sessionStorage.removeItem(PORTAL_SESSION_KEY);
   } catch {
     // Ignore storage errors
   }
-  return null;
+}
+
+function saveStoredPortalSession(session: PortalSession): void {
+  try {
+    if (session.mode === 'admin') {
+      const payload: AdminPortalSession = {
+        mode: 'admin',
+        email: normalizeEmail(session.email),
+        loggedInAt: session.loggedInAt,
+      };
+      window.localStorage.setItem(PORTAL_SESSION_KEY, JSON.stringify(payload));
+      return;
+    }
+
+    // Omit sensitive passcode from localStorage while persisting active guest dashboard session
+    const payload: GuestPortalSession = {
+      mode: 'guest',
+      ...(session.name ? { name: session.name } : {}),
+      email: normalizeEmail(session.email),
+      passcode: '',
+      ...(session.isAdminPreview ? { isAdminPreview: true } : {}),
+      ...(session.role ? { role: session.role } : {}),
+      uniId: session.uniId,
+      lockedUniId: session.lockedUniId,
+      lockedGender: session.lockedGender,
+      uniName: session.uniName,
+      uniShortCode: session.uniShortCode,
+      ...(session.uniImageUrl && isSafeImageUrl(session.uniImageUrl)
+        ? { uniImageUrl: session.uniImageUrl }
+        : {}),
+      ...(session.uniIsCustomImage ? { uniIsCustomImage: true } : {}),
+      loggedInAt: session.loggedInAt,
+    };
+    window.localStorage.setItem(PORTAL_SESSION_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage errors (e.g., private browsing quota)
+  }
+}
+
+function readStoredPortalSession(): PortalSession | null {
+  try {
+    const raw = window.localStorage.getItem(PORTAL_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== 'object') {
+      clearStoredPortalSession();
+      return null;
+    }
+
+    // Reject any legacy auto-login payload
+    if (parsed.isAutoLogin === true) {
+      clearStoredPortalSession();
+      return null;
+    }
+
+    if (parsed.mode === 'admin') {
+      const email = typeof parsed.email === 'string' ? normalizeEmail(parsed.email) : '';
+      const loggedInAt = typeof parsed.loggedInAt === 'string' ? parsed.loggedInAt.trim() : '';
+      if (!email || !loggedInAt) {
+        clearStoredPortalSession();
+        return null;
+      }
+      return {
+        mode: 'admin',
+        email,
+        loggedInAt,
+      };
+    }
+
+    if (parsed.mode === 'guest') {
+      const email = typeof parsed.email === 'string' ? normalizeEmail(parsed.email) : '';
+      const lockedUniId = Number(parsed.lockedUniId);
+      const uniId = Number(parsed.uniId ?? parsed.lockedUniId);
+      const lockedGender = parsed.lockedGender;
+      const uniName = typeof parsed.uniName === 'string' ? parsed.uniName.trim() : '';
+      const uniShortCode =
+        typeof parsed.uniShortCode === 'string' ? parsed.uniShortCode.trim() : '';
+      const loggedInAt = typeof parsed.loggedInAt === 'string' ? parsed.loggedInAt.trim() : '';
+
+      if (
+        !email ||
+        !Number.isFinite(lockedUniId) ||
+        (lockedGender !== 'Male' && lockedGender !== 'Female') ||
+        !uniName ||
+        !loggedInAt
+      ) {
+        clearStoredPortalSession();
+        return null;
+      }
+
+      const role =
+        parsed.role === 'Student' || parsed.role === 'Teacher' ? parsed.role : undefined;
+      const safeImage =
+        typeof parsed.uniImageUrl === 'string' && isSafeImageUrl(parsed.uniImageUrl)
+          ? parsed.uniImageUrl
+          : undefined;
+
+      return {
+        mode: 'guest',
+        ...(typeof parsed.name === 'string' && parsed.name.trim()
+          ? { name: parsed.name.trim() }
+          : {}),
+        email,
+        passcode: '',
+        ...(parsed.isAdminPreview === true ? { isAdminPreview: true } : {}),
+        ...(role ? { role } : {}),
+        uniId: Number.isFinite(uniId) ? uniId : lockedUniId,
+        lockedUniId,
+        lockedGender,
+        uniName,
+        uniShortCode,
+        ...(safeImage ? { uniImageUrl: safeImage } : {}),
+        ...(parsed.uniIsCustomImage === true ? { uniIsCustomImage: true } : {}),
+        loggedInAt,
+      };
+    }
+
+    clearStoredPortalSession();
+    return null;
+  } catch {
+    clearStoredPortalSession();
+    return null;
+  }
 }
 
 function AppContent() {
-  const [portalSession, setPortalSession] = useState<PortalSession | null>(() =>
-    clearLegacyStoredSession()
-  );
+  const [initialSession] = useState<PortalSession | null>(() => readStoredPortalSession());
+  const [portalSession, setPortalSession] = useState<PortalSession | null>(initialSession);
   const [currentPath, setCurrentPath] = useState<string>(() => window.location.pathname);
   const [cameFromAdmin, setCameFromAdmin] = useState<boolean>(false);
-  const [isShowingStartScreen, setIsShowingStartScreen] = useState<boolean>(true);
+  const [isShowingStartScreen, setIsShowingStartScreen] = useState<boolean>(
+    () => initialSession === null
+  );
   const [activeTab, setActiveTab] = useState<ActiveTab>('lookup');
   const [previousGuestTab, setPreviousGuestTab] = useState<'lookup' | 'schedule'>('lookup');
   const [activeAdminTable, setActiveAdminTable] = useState<AdminTableTab>('universities');
@@ -81,16 +205,81 @@ function AppContent() {
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [showLogoutNotice, setShowLogoutNotice] = useState(false);
 
-  const handleSelectGuestTab = useCallback((nextTab: ActiveTab) => {
-    setActiveTab((prev) => {
-      if (nextTab === 'settings' && prev !== 'settings') {
-        setPreviousGuestTab(prev);
-      }
-      return nextTab;
-    });
-  }, []);
+  const {
+    pushLayer,
+    replaceTopLayer,
+    requestStepBack,
+    resetLayers,
+    setRootPopHandler,
+  } = useNavHistory();
+
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+  const previousGuestTabRef = useRef(previousGuestTab);
+  previousGuestTabRef.current = previousGuestTab;
+  const activeAdminTableRef = useRef(activeAdminTable);
+  activeAdminTableRef.current = activeAdminTable;
+  const isAdminSettingsOpenRef = useRef(isAdminSettingsOpen);
+  isAdminSettingsOpenRef.current = isAdminSettingsOpen;
+  const currentPathRef = useRef(currentPath);
+  currentPathRef.current = currentPath;
 
   const isAdminRoute = isAdminPathname(currentPath);
+
+  useEffect(() => {
+    setRootPopHandler(() => {
+      setCurrentPath(window.location.pathname);
+    });
+    return () => setRootPopHandler(null);
+  }, [setRootPopHandler]);
+
+  const handleSelectGuestTab = useCallback(
+    (nextTab: ActiveTab) => {
+      const prevTab = activeTabRef.current;
+      if (nextTab === prevTab) {
+        if (nextTab === 'lookup') {
+          requestStepBack('guest-team');
+        }
+        return;
+      }
+      if (nextTab === 'settings' && prevTab !== 'settings') {
+        setPreviousGuestTab(prevTab);
+      }
+      setActiveTab(nextTab);
+      replaceTopLayer(['guest-team', 'guest-switcher'], 'guest-tab', () => {
+        setActiveTab(prevTab);
+      });
+    },
+    [replaceTopLayer, requestStepBack]
+  );
+
+  const handleSelectAdminTable = useCallback(
+    (nextTab: AdminTableTab) => {
+      const prevTab = activeAdminTableRef.current;
+      const wasSettings = isAdminSettingsOpenRef.current;
+      if (!wasSettings && prevTab === nextTab) return;
+
+      setIsAdminSettingsOpen(false);
+      setActiveAdminTable(nextTab);
+      replaceTopLayer(
+        ['admin-form', 'admin-modal', 'admin-settings-sub'],
+        'admin-tab',
+        () => {
+          setActiveAdminTable(prevTab);
+          setIsAdminSettingsOpen(wasSettings);
+        }
+      );
+    },
+    [replaceTopLayer]
+  );
+
+  const handleOpenAdminSettings = useCallback(() => {
+    if (isAdminSettingsOpenRef.current) return;
+    setIsAdminSettingsOpen(true);
+    replaceTopLayer(['admin-form', 'admin-modal'], 'admin-settings', () => {
+      setIsAdminSettingsOpen(false);
+    });
+  }, [replaceTopLayer]);
 
   useEffect(() => {
     if (!showLogoutNotice) return;
@@ -100,7 +289,7 @@ function AppContent() {
     return () => clearTimeout(timer);
   }, [showLogoutNotice]);
 
-  // Verify any active regular guest session against live /Locked_Emails in Firebase RTDB
+  // Verify any active regular guest session against live verified_guests / Locked_Emails in Firebase RTDB
   useEffect(() => {
     if (
       !portalSession ||
@@ -121,6 +310,8 @@ function AppContent() {
           (lockEntry.record.gender &&
             lockEntry.record.gender !== portalSession.lockedGender)
         ) {
+          clearStoredPortalSession();
+          setIsShowingStartScreen(true);
           setPortalSession(null);
         }
       } catch {
@@ -163,10 +354,12 @@ function AppContent() {
             (!lockEntry.record.gender ||
               lockEntry.record.gender === portalSession.lockedGender)
           ) {
-            setPortalSession({
+            const downgradedSession: GuestPortalSession = {
               ...portalSession,
               isAdminPreview: false,
-            });
+            };
+            saveStoredPortalSession(downgradedSession);
+            setPortalSession(downgradedSession);
             return;
           }
         } catch {
@@ -174,6 +367,8 @@ function AppContent() {
         }
 
         if (cancelled) return;
+        clearStoredPortalSession();
+        resetLayers('public', '/');
         setIsShowingStartScreen(true);
         setPortalSession(null);
       })();
@@ -189,9 +384,10 @@ function AppContent() {
     portalSession?.mode === 'guest' ? portalSession.isAdminPreview : null,
     portalSession?.mode === 'guest' ? portalSession.lockedUniId : null,
     portalSession?.mode === 'guest' ? portalSession.lockedGender : null,
+    resetLayers,
   ]);
 
-  // Keep active Admin's profile (name, photoUrl, lastLoginAt, loginCount) synced live from authorized_admins
+  // Keep active Admin's profile synced live from authorized_admins and revoke if removed
   const activeAdminEmail =
     portalSession?.mode === 'admin' ? normalizeEmail(portalSession.email) : '';
   useEffect(() => {
@@ -199,12 +395,38 @@ function AppContent() {
       setCurrentAdminEntry(null);
       return;
     }
+    let cancelled = false;
     const unsubscribe = subscribeAuthorizedAdmins((entries) => {
+      if (cancelled) return;
       const matched = entries.find((entry) => entry.record.email === activeAdminEmail) ?? null;
-      setCurrentAdminEntry(matched);
+      if (matched) {
+        setCurrentAdminEntry(matched);
+        return;
+      }
+
+      void (async () => {
+        try {
+          const confirmed = await findAuthorizedAdminEntry(activeAdminEmail);
+          if (cancelled) return;
+          if (confirmed) {
+            setCurrentAdminEntry(confirmed);
+            return;
+          }
+          clearStoredPortalSession();
+          setIsAdminSettingsOpen(false);
+          setIsShowingStartScreen(true);
+          resetLayers('public', isAdminPathname(currentPathRef.current) ? '/admin' : '/');
+          setPortalSession(null);
+        } catch {
+          // Preserve session on transient read failure
+        }
+      })();
     });
-    return () => unsubscribe();
-  }, [activeAdminEmail]);
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [activeAdminEmail, resetLayers]);
 
   const handleUpdateCurrentAdminPhoto = useCallback(
     async (photoUrl: string | null) => {
@@ -266,6 +488,9 @@ function AppContent() {
       uniIsCustomImage: Boolean(university.isCustomImage),
       loggedInAt: new Date().toISOString(),
     };
+    saveStoredPortalSession(session);
+    resetLayers('guest', '/');
+    setCurrentPath('/');
     setPortalSession(session);
     setIsShowingStartScreen(false);
     setShowLogoutNotice(false);
@@ -288,6 +513,8 @@ function AppContent() {
 
       const activeAdmin = await findAuthorizedAdminEntry(portalSession.email);
       if (!activeAdmin) {
+        clearStoredPortalSession();
+        resetLayers('public', '/');
         setIsShowingStartScreen(true);
         setPortalSession(null);
         return {
@@ -346,10 +573,11 @@ function AppContent() {
         loggedInAt: new Date().toISOString(),
       };
 
+      saveStoredPortalSession(updatedSession);
       setPortalSession(updatedSession);
       return { ok: true };
     },
-    [portalSession]
+    [portalSession, resetLayers]
   );
 
   const handleAdminLogin = (adminEmail: string) => {
@@ -358,7 +586,11 @@ function AppContent() {
       email: adminEmail,
       loggedInAt: new Date().toISOString(),
     };
+    saveStoredPortalSession(session);
+    resetLayers('admin', window.location.pathname);
     setShowLogoutNotice(false);
+    setActiveAdminTable('universities');
+    setIsAdminSettingsOpen(false);
     setPortalSession(session);
     setIsShowingStartScreen(false);
   };
@@ -372,134 +604,61 @@ function AppContent() {
     setThemeEnabled(isAuthenticatedInnerView);
   }, [isAuthenticatedInnerView, setThemeEnabled]);
 
-  const handleNavigateBackToStart = useCallback(() => {
-    setIsAdminSettingsOpen(false);
-    setIsShowingStartScreen(true);
-    setPortalSession(null);
-  }, []);
-
-  const navigateTo = useCallback(
-    (path: string, fromAdmin = false) => {
-      setCurrentPath(path);
-      setCameFromAdmin(fromAdmin);
-      setShowLogoutNotice(false);
-      if (portalSession) {
-        setIsShowingStartScreen(true);
+  const handleHeaderStepBack = useCallback(() => {
+    if (requestStepBack()) return;
+    if (portalSession?.mode === 'admin') {
+      if (isAdminSettingsOpenRef.current) {
+        setIsAdminSettingsOpen(false);
+        return;
       }
-      try {
-        window.history.pushState({ appView: 'guard', fromAdmin }, '', path);
-      } catch {
-        // Ignore history API restrictions
+      if (activeAdminTableRef.current !== 'universities') {
+        setActiveAdminTable('universities');
       }
-    },
-    [portalSession]
-  );
+      return;
+    }
+    if (activeTabRef.current === 'settings') {
+      setActiveTab(previousGuestTabRef.current);
+      return;
+    }
+    if (activeTabRef.current !== 'lookup') {
+      setActiveTab('lookup');
+    }
+  }, [portalSession?.mode, requestStepBack]);
 
   const handleBackToGuestLogin = useCallback(() => {
-    navigateTo('/', true);
-  }, [navigateTo]);
+    setCameFromAdmin(true);
+    setShowLogoutNotice(false);
+    if (requestStepBack('admin-login')) {
+      return;
+    }
+    resetLayers('public', '/');
+    setCurrentPath('/');
+  }, [requestStepBack, resetLayers]);
 
   const handleNavigateToAdminLogin = useCallback(() => {
-    navigateTo('/admin', true);
-  }, [navigateTo]);
-
-  const isInsidePortalRef = useRef(isInsidePortal);
-  isInsidePortalRef.current = isInsidePortal;
-  const currentPathRef = useRef(currentPath);
-  currentPathRef.current = currentPath;
-  const cameFromAdminRef = useRef(cameFromAdmin);
-  cameFromAdminRef.current = cameFromAdmin;
-  const navigateToRef = useRef(navigateTo);
-  navigateToRef.current = navigateTo;
-  const showLogoutConfirmRef = useRef(showLogoutConfirm);
-  showLogoutConfirmRef.current = showLogoutConfirm;
-
-  // Guard browser / Android hardware Back button and keep / vs /admin routing synced
-  useEffect(() => {
-    try {
-      const currentAppView = (window.history.state as { appView?: string } | null)?.appView;
-      if (currentAppView !== 'guard' && currentAppView !== 'active') {
-        window.history.pushState(
-          { appView: 'guard', fromAdmin: cameFromAdminRef.current },
-          '',
-          window.location.href
-        );
-      }
-    } catch {
-      // Ignore history API restrictions
-    }
-
-    const handlePopState = (event: PopStateEvent) => {
-      try {
-        if (showLogoutConfirmRef.current) {
-          setShowLogoutConfirm(false);
-          window.history.pushState(
-            { appView: 'active', fromAdmin: cameFromAdminRef.current },
-            '',
-            window.location.href
-          );
-          return;
-        }
-        if (isInsidePortalRef.current) {
-          window.history.pushState(
-            { appView: 'guard', fromAdmin: cameFromAdminRef.current },
-            '',
-            window.location.href
-          );
-          handleNavigateBackToStart();
-          return;
-        }
-
-        const prevPath = currentPathRef.current;
-        const nextPath = window.location.pathname;
-        const popStateObj = event.state as { fromAdmin?: boolean } | null;
-
-        if (isAdminPathname(prevPath) && !isAdminPathname(nextPath)) {
-          setCurrentPath(nextPath);
-          setCameFromAdmin(true);
-          window.history.pushState({ appView: 'guard', fromAdmin: true }, '', nextPath);
-          return;
-        }
-
-        if (isAdminPathname(prevPath) && isAdminPathname(nextPath)) {
-          navigateToRef.current('/', true);
-          return;
-        }
-
-        const preservedFromAdmin = Boolean(popStateObj?.fromAdmin) || cameFromAdminRef.current;
-        setCurrentPath(nextPath);
-        setCameFromAdmin(preservedFromAdmin);
-        window.history.pushState(
-          { appView: 'guard', fromAdmin: preservedFromAdmin },
-          '',
-          window.location.href
-        );
-      } catch {
-        // Ignore history API restrictions
-      }
-    };
-
-    window.addEventListener('popstate', handlePopState);
-    return () => {
-      window.removeEventListener('popstate', handlePopState);
-    };
-  }, [handleNavigateBackToStart]);
-
-  // Push guarded active history state whenever entering the Guest Portal or Admin view
-  useEffect(() => {
-    if (!isInsidePortal) return;
-    try {
-      const currentAppView = (window.history.state as { appView?: string } | null)?.appView;
-      if (currentAppView !== 'active') {
-        window.history.pushState({ appView: 'active' }, '', window.location.href);
-      }
-    } catch {
-      // Ignore history API restrictions
-    }
-  }, [isInsidePortal, portalSession?.mode, portalSession?.loggedInAt]);
+    setCameFromAdmin(true);
+    setShowLogoutNotice(false);
+    setCurrentPath('/admin');
+    pushLayer(
+      'admin-login',
+      () => {
+        setCurrentPath('/');
+      },
+      { url: '/admin' }
+    );
+  }, [pushLayer]);
 
   const handleRequestLogout = () => {
     setShowLogoutConfirm(true);
+    pushLayer('logout-modal', () => {
+      setShowLogoutConfirm(false);
+    });
+  };
+
+  const handleCancelLogout = () => {
+    if (!requestStepBack('logout-modal')) {
+      setShowLogoutConfirm(false);
+    }
   };
 
   const handleConfirmLogout = () => {
@@ -507,10 +666,13 @@ function AppContent() {
     setIsAdminSettingsOpen(false);
     setIsShowingStartScreen(true);
     setActiveTab('lookup');
-    clearLegacyStoredSession();
-    if (!isAdminRoute) {
+    setActiveAdminTable('universities');
+    clearStoredPortalSession();
+    const targetUrl = isAdminPathname(currentPathRef.current) ? '/admin' : '/';
+    if (!isAdminPathname(currentPathRef.current)) {
       setCameFromAdmin(false);
     }
+    resetLayers('public', targetUrl);
     setPortalSession(null);
     setShowLogoutNotice(true);
   };
@@ -559,11 +721,8 @@ function AppContent() {
           onUpdateAdminPhoto={activeAdminEmail ? handleUpdateCurrentAdminPhoto : undefined}
           activeTable={activeAdminTable}
           isSettingsActive={isAdminSettingsOpen}
-          onSelectTable={(tab) => {
-            setIsAdminSettingsOpen(false);
-            setActiveAdminTable(tab);
-          }}
-          onOpenSettings={() => setIsAdminSettingsOpen(true)}
+          onSelectTable={handleSelectAdminTable}
+          onOpenSettings={handleOpenAdminSettings}
           counts={{
             universities: db.universities.length,
             guests: db.guestsTeams.length,
@@ -572,7 +731,7 @@ function AppContent() {
             events: db.eventsSchedule.length,
             verified_guests: verifiedGuests.length,
           }}
-          onBack={handleNavigateBackToStart}
+          onBack={handleHeaderStepBack}
           onLogout={handleRequestLogout}
         />
 
@@ -582,7 +741,11 @@ function AppContent() {
               isAdmin={true}
               currentAdminEmail={portalSession.email}
               onSelfRemoved={handleConfirmLogout}
-              onBack={() => setIsAdminSettingsOpen(false)}
+              onBack={() => {
+                if (!requestStepBack('admin-settings')) {
+                  setIsAdminSettingsOpen(false);
+                }
+              }}
               backLabel="Back to Admin"
             />
           ) : (
@@ -592,7 +755,7 @@ function AppContent() {
               isLoading={isLoading}
               dbError={dbError}
               activeTable={activeAdminTable}
-              onSelectTable={setActiveAdminTable}
+              onSelectTable={handleSelectAdminTable}
               createUniversity={createUniversity}
               updateUniversity={updateUniversity}
               deleteUniversity={deleteUniversity}
@@ -619,7 +782,7 @@ function AppContent() {
 
         <LogoutConfirmModal
           isOpen={showLogoutConfirm}
-          onCancel={() => setShowLogoutConfirm(false)}
+          onCancel={handleCancelLogout}
           onConfirm={handleConfirmLogout}
         />
       </div>
@@ -631,7 +794,7 @@ function AppContent() {
       <TopNav
         activeTab={activeTab}
         onSelectTab={handleSelectGuestTab}
-        onBack={handleNavigateBackToStart}
+        onBack={handleHeaderStepBack}
         onLogout={handleRequestLogout}
       />
 
@@ -652,7 +815,11 @@ function AppContent() {
 
         {activeTab === 'settings' && (
           <SettingsView
-            onBack={() => setActiveTab(previousGuestTab)}
+            onBack={() => {
+              if (!requestStepBack('guest-tab')) {
+                setActiveTab(previousGuestTab);
+              }
+            }}
             backLabel={previousGuestTab === 'schedule' ? 'Back to Meals & Events' : 'Back to Guest Lookup'}
           />
         )}
@@ -664,7 +831,7 @@ function AppContent() {
 
       <LogoutConfirmModal
         isOpen={showLogoutConfirm}
-        onCancel={() => setShowLogoutConfirm(false)}
+        onCancel={handleCancelLogout}
         onConfirm={handleConfirmLogout}
       />
     </div>
@@ -674,7 +841,9 @@ function AppContent() {
 export default function App() {
   return (
     <ThemeProvider>
-      <AppContent />
+      <NavHistoryProvider>
+        <AppContent />
+      </NavHistoryProvider>
     </ThemeProvider>
   );
 }
