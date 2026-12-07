@@ -2,7 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { DataSnapshot, get, onValue, ref, remove, set, update } from 'firebase/database';
 import { deriveShortCode, isSafeImageUrl } from '../utils/universityImageFetcher';
 import { rtdb } from './firebase';
-import { clearAllLockedEmails, removeLockedEmailsForUniversity } from './lockedEmails';
+import {
+  parseVerifiedGuestsSnapshot,
+  removeLockedEmailsForUniversity,
+  removeVerifiedGuestLock,
+  VERIFIED_GUESTS_PATH,
+  VerifiedGuestEntry,
+} from './lockedEmails';
 import {
   Accommodation,
   AccommodationGender,
@@ -162,10 +168,13 @@ LIMIT 1;`;
 
 export function useRelationalDatabase() {
   const [db, setDb] = useState<DatabaseState>(() => createEmptyDbState());
+  const [verifiedGuests, setVerifiedGuests] = useState<VerifiedGuestEntry[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [dbError, setDbError] = useState<string | null>(null);
   const dbRef = useRef<DatabaseState>(db);
   dbRef.current = db;
+  const verifiedGuestsRef = useRef<VerifiedGuestEntry[]>(verifiedGuests);
+  verifiedGuestsRef.current = verifiedGuests;
 
   const commitDb = useCallback(
     (updater: DatabaseState | ((prev: DatabaseState) => DatabaseState)) => {
@@ -215,12 +224,13 @@ export function useRelationalDatabase() {
 
     const fetchInitialAndSubscribe = async () => {
       try {
-        const [uniSnap, guestSnap, accSnap, mealSnap, eventSnap] = await Promise.all([
+        const [uniSnap, guestSnap, accSnap, mealSnap, eventSnap, verifiedSnap] = await Promise.all([
           get(ref(rtdb, RTDB_PATHS.universities)),
           get(ref(rtdb, RTDB_PATHS.guestsTeams)),
           get(ref(rtdb, RTDB_PATHS.accommodations)),
           get(ref(rtdb, RTDB_PATHS.meals)),
           get(ref(rtdb, RTDB_PATHS.eventsSchedule)),
+          get(ref(rtdb, VERIFIED_GUESTS_PATH)),
         ]);
         if (cancelled) return;
 
@@ -229,6 +239,7 @@ export function useRelationalDatabase() {
         const parsedAcc = parseAccommodations(accSnap);
         const parsedMeals = parseMeals(mealSnap);
         const parsedEvents = parseEvents(eventSnap);
+        const parsedVerified = parseVerifiedGuestsSnapshot(verifiedSnap);
 
         rtdbKeysRef.current = {
           universities: parsedUnis.keyMap,
@@ -252,6 +263,7 @@ export function useRelationalDatabase() {
             event_id: computeMaxId(parsedEvents.items, (e) => e.event_id),
           },
         });
+        setVerifiedGuests(parsedVerified);
         setDbError(null);
       } catch (err) {
         if (cancelled) return;
@@ -379,6 +391,18 @@ export function useRelationalDatabase() {
           }
         )
       );
+
+      unsubscribes.push(
+        onValue(
+          ref(rtdb, VERIFIED_GUESTS_PATH),
+          (snap) => {
+            setVerifiedGuests(parseVerifiedGuestsSnapshot(snap));
+          },
+          (err) => {
+            console.error('Firebase RTDB verified_guests listener error:', err);
+          }
+        )
+      );
     };
 
     void fetchInitialAndSubscribe();
@@ -387,37 +411,6 @@ export function useRelationalDatabase() {
       cancelled = true;
       unsubscribes.forEach((unsub) => unsub());
     };
-  }, [commitDb]);
-
-  const clearAllEventData = useCallback(async (): Promise<DbActionResult> => {
-    const prevDb = dbRef.current;
-    const prevKeys = rtdbKeysRef.current;
-    commitDb(createEmptyDbState());
-    rtdbKeysRef.current = {
-      universities: new Map(),
-      guestsTeams: new Map(),
-      accommodations: new Map(),
-      meals: new Map(),
-      eventsSchedule: new Map(),
-    };
-    try {
-      await Promise.all([
-        remove(ref(rtdb, RTDB_PATHS.universities)),
-        remove(ref(rtdb, RTDB_PATHS.guestsTeams)),
-        remove(ref(rtdb, RTDB_PATHS.accommodations)),
-        remove(ref(rtdb, RTDB_PATHS.meals)),
-        remove(ref(rtdb, RTDB_PATHS.eventsSchedule)),
-        remove(ref(rtdb, 'sequences')),
-        remove(ref(rtdb, RTDB_PATHS.eventState)),
-        clearAllLockedEmails(),
-      ]);
-      setDbError(null);
-      return { ok: true };
-    } catch (err) {
-      commitDb(prevDb);
-      rtdbKeysRef.current = prevKeys;
-      return { ok: false, error: formatRtdbError(err) };
-    }
   }, [commitDb]);
 
   // --- Guest Lookup JOIN Query ---
@@ -666,74 +659,98 @@ export function useRelationalDatabase() {
   );
 
   const deleteUniversity = useCallback(
-    async (uniId: number, cascade = true): Promise<DbActionResult> => {
+    async (uniId: number, _cascade = false): Promise<DbActionResult> => {
       const current = dbRef.current;
+      const targetUniId = Number(uniId);
       const prevKeys = {
         ...rtdbKeysRef.current,
         universities: new Map(rtdbKeysRef.current.universities),
-        guestsTeams: new Map(rtdbKeysRef.current.guestsTeams),
-        accommodations: new Map(rtdbKeysRef.current.accommodations),
       };
-      const linkedTeams = current.guestsTeams.filter((g) => g.uni_id === uniId);
-      const linkedTeamIds = new Set(linkedTeams.map((g) => g.guest_id));
+
+      const buildRestrictError = (teamCount: number, accCount: number) =>
+        `Cannot delete this university because ${teamCount} linked team(s) and ${accCount} accommodation record(s) still exist. Please delete all associated teams and accommodations first before deleting this university.`;
+
+      const linkedTeams = current.guestsTeams.filter((g) => Number(g.uni_id) === targetUniId);
+      const linkedTeamIds = new Set(linkedTeams.map((g) => Number(g.guest_id)));
       const linkedAccommodations = current.accommodations.filter(
-        (a) => a.uni_id === uniId || (a.guest_id !== null && linkedTeamIds.has(a.guest_id))
+        (a) =>
+          Number(a.uni_id) === targetUniId ||
+          (a.guest_id !== null && a.guest_id !== undefined && linkedTeamIds.has(Number(a.guest_id)))
       );
 
-      if (!cascade && (linkedTeams.length > 0 || linkedAccommodations.length > 0)) {
+      if (linkedTeams.length > 0 || linkedAccommodations.length > 0) {
         return {
           ok: false,
-          error: `FOREIGN KEY constraint: uni_id=${uniId} has ${linkedTeams.length} linked team(s) and ${linkedAccommodations.length} accommodation record(s).`,
+          error: buildRestrictError(linkedTeams.length, linkedAccommodations.length),
         };
       }
 
-      const linkedAccIds = new Set(linkedAccommodations.map((a) => a.acc_id));
-
-      // Optimistic immediate React state removal with recalculated sequences
-      commitDb((prev) => {
-        const nextUniversities = prev.universities.filter((u) => u.uni_id !== uniId);
-        const nextGuestsTeams = prev.guestsTeams.filter((g) => g.uni_id !== uniId);
-        const nextAccommodations = prev.accommodations.filter((a) => !linkedAccIds.has(a.acc_id));
-        return {
-          ...prev,
-          universities: nextUniversities,
-          guestsTeams: nextGuestsTeams,
-          accommodations: nextAccommodations,
-          sequences: {
-            ...prev.sequences,
-            uni_id: computeMaxId(nextUniversities, (u) => u.uni_id),
-            guest_id: computeMaxId(nextGuestsTeams, (g) => g.guest_id),
-            acc_id: computeMaxId(nextAccommodations, (a) => a.acc_id),
-          },
-        };
-      });
-
       try {
-        const uniKey = rtdbKeysRef.current.universities.get(uniId) ?? String(uniId);
-        rtdbKeysRef.current.universities.delete(uniId);
-        const removePromises: Promise<void>[] = [
+        // Double-check live Firebase RTDB before removing to guarantee zero linked children exist
+        const [teamsSnap, accSnap] = await Promise.all([
+          get(ref(rtdb, RTDB_PATHS.guestsTeams)),
+          get(ref(rtdb, RTDB_PATHS.accommodations)),
+        ]);
+
+        const liveTeamIds = new Set<number>();
+        let liveTeamCount = 0;
+        teamsSnap.forEach((childSnap) => {
+          const val = childSnap.val() as Partial<GuestTeam> | null;
+          if (val && Number(val.uni_id) === targetUniId) {
+            liveTeamCount += 1;
+            const gId = Number(val.guest_id) || Number(childSnap.key);
+            if (!Number.isNaN(gId)) {
+              liveTeamIds.add(gId);
+            }
+          }
+          return false;
+        });
+
+        let liveAccCount = 0;
+        accSnap.forEach((childSnap) => {
+          const val = childSnap.val() as Partial<Accommodation> | null;
+          if (!val) return false;
+          const hasMatchingUni = Number(val.uni_id) === targetUniId;
+          const hasMatchingTeam =
+            val.guest_id !== null &&
+            val.guest_id !== undefined &&
+            String(val.guest_id).trim() !== '' &&
+            liveTeamIds.has(Number(val.guest_id));
+          if (hasMatchingUni || hasMatchingTeam) {
+            liveAccCount += 1;
+          }
+          return false;
+        });
+
+        if (liveTeamCount > 0 || liveAccCount > 0) {
+          return {
+            ok: false,
+            error: buildRestrictError(liveTeamCount, liveAccCount),
+          };
+        }
+
+        // Optimistic immediate React state removal with recalculated sequence (only when 0 linked children exist)
+        commitDb((prev) => {
+          const nextUniversities = prev.universities.filter((u) => Number(u.uni_id) !== targetUniId);
+          return {
+            ...prev,
+            universities: nextUniversities,
+            sequences: {
+              ...prev.sequences,
+              uni_id: computeMaxId(nextUniversities, (u) => u.uni_id),
+            },
+          };
+        });
+
+        const uniKey = rtdbKeysRef.current.universities.get(targetUniId) ?? String(targetUniId);
+        rtdbKeysRef.current.universities.delete(targetUniId);
+        await Promise.all([
           remove(ref(rtdb, `${RTDB_PATHS.universities}/${uniKey}`)),
-        ];
-
-        linkedTeams.forEach((team) => {
-          const teamKey =
-            rtdbKeysRef.current.guestsTeams.get(team.guest_id) ?? String(team.guest_id);
-          rtdbKeysRef.current.guestsTeams.delete(team.guest_id);
-          removePromises.push(remove(ref(rtdb, `${RTDB_PATHS.guestsTeams}/${teamKey}`)));
-        });
-
-        linkedAccommodations.forEach((acc) => {
-          const accKey = rtdbKeysRef.current.accommodations.get(acc.acc_id) ?? String(acc.acc_id);
-          rtdbKeysRef.current.accommodations.delete(acc.acc_id);
-          removePromises.push(remove(ref(rtdb, `${RTDB_PATHS.accommodations}/${accKey}`)));
-        });
-
-        removePromises.push(removeLockedEmailsForUniversity(uniId));
-
-        await Promise.all(removePromises);
+          removeLockedEmailsForUniversity(targetUniId),
+        ]);
         return { ok: true };
       } catch (err) {
-        rtdbKeysRef.current = prevKeys;
+        rtdbKeysRef.current.universities = prevKeys.universities;
         commitDb(current);
         return { ok: false, error: formatRtdbError(err) };
       }
@@ -851,17 +868,21 @@ export function useRelationalDatabase() {
 
   const deleteGuestTeam = useCallback(async (guestId: number): Promise<DbActionResult> => {
     const current = dbRef.current;
+    const targetGuestId = Number(guestId);
     const prevKeys = {
       ...rtdbKeysRef.current,
       guestsTeams: new Map(rtdbKeysRef.current.guestsTeams),
       accommodations: new Map(rtdbKeysRef.current.accommodations),
     };
-    const linkedOverrides = current.accommodations.filter((a) => a.guest_id === guestId);
+    const isTeamSpecificOverride = (a: Accommodation) =>
+      a.guest_id !== null && a.guest_id !== undefined && Number(a.guest_id) === targetGuestId;
 
-    // Optimistic immediate React state removal with recalculated sequences
+    const linkedOverrides = current.accommodations.filter(isTeamSpecificOverride);
+
+    // Optimistic immediate React state removal (ON DELETE CASCADE for team overrides; preserves guest_id === null defaults)
     commitDb((prev) => {
-      const nextGuestsTeams = prev.guestsTeams.filter((g) => g.guest_id !== guestId);
-      const nextAccommodations = prev.accommodations.filter((a) => a.guest_id !== guestId);
+      const nextGuestsTeams = prev.guestsTeams.filter((g) => Number(g.guest_id) !== targetGuestId);
+      const nextAccommodations = prev.accommodations.filter((a) => !isTeamSpecificOverride(a));
       return {
         ...prev,
         guestsTeams: nextGuestsTeams,
@@ -875,16 +896,44 @@ export function useRelationalDatabase() {
     });
 
     try {
-      const teamKey = rtdbKeysRef.current.guestsTeams.get(guestId) ?? String(guestId);
-      rtdbKeysRef.current.guestsTeams.delete(guestId);
+      const teamKey = rtdbKeysRef.current.guestsTeams.get(targetGuestId) ?? String(targetGuestId);
+      rtdbKeysRef.current.guestsTeams.delete(targetGuestId);
       const removePromises: Promise<void>[] = [
         remove(ref(rtdb, `${RTDB_PATHS.guestsTeams}/${teamKey}`)),
       ];
+      const accKeysToDelete = new Set<string>();
       linkedOverrides.forEach((acc) => {
-        const accKey = rtdbKeysRef.current.accommodations.get(acc.acc_id) ?? String(acc.acc_id);
-        rtdbKeysRef.current.accommodations.delete(acc.acc_id);
+        const accKey =
+          rtdbKeysRef.current.accommodations.get(Number(acc.acc_id)) ?? String(acc.acc_id);
+        rtdbKeysRef.current.accommodations.delete(Number(acc.acc_id));
+        accKeysToDelete.add(accKey);
+      });
+
+      // Also verify directly against RTDB snapshot so zero orphaned team-specific accommodations remain
+      const accSnap = await get(ref(rtdb, RTDB_PATHS.accommodations));
+      accSnap.forEach((childSnap) => {
+        const val = childSnap.val() as Partial<Accommodation> | null;
+        if (
+          val &&
+          val.guest_id !== null &&
+          val.guest_id !== undefined &&
+          String(val.guest_id).trim() !== '' &&
+          Number(val.guest_id) === targetGuestId &&
+          childSnap.key !== null
+        ) {
+          const accId = Number(val.acc_id) || Number(childSnap.key);
+          if (!Number.isNaN(accId)) {
+            rtdbKeysRef.current.accommodations.delete(accId);
+          }
+          accKeysToDelete.add(childSnap.key);
+        }
+        return false;
+      });
+
+      accKeysToDelete.forEach((accKey) => {
         removePromises.push(remove(ref(rtdb, `${RTDB_PATHS.accommodations}/${accKey}`)));
       });
+
       await Promise.all(removePromises);
       return { ok: true };
     } catch (err) {
@@ -1285,11 +1334,26 @@ export function useRelationalDatabase() {
     }
   }, [commitDb]);
 
+  const deleteVerifiedGuest = useCallback(
+    async (rtdbKey: string, email?: string): Promise<DbActionResult> => {
+      const prevVerified = verifiedGuestsRef.current;
+      setVerifiedGuests((prev) => prev.filter((item) => item.rtdbKey !== rtdbKey));
+      try {
+        await removeVerifiedGuestLock(rtdbKey, email);
+        return { ok: true };
+      } catch (err) {
+        setVerifiedGuests(prevVerified);
+        return { ok: false, error: formatRtdbError(err) };
+      }
+    },
+    []
+  );
+
   return {
     db,
+    verifiedGuests,
     isLoading,
     dbError,
-    clearAllEventData,
     lookupGuestDashboard,
     createUniversity,
     updateUniversity,
@@ -1306,5 +1370,6 @@ export function useRelationalDatabase() {
     createEvent,
     updateEvent,
     deleteEvent,
+    deleteVerifiedGuest,
   };
 }

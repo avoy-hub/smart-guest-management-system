@@ -8,13 +8,18 @@ import {
   EyeOff,
   KeyRound,
   Loader2,
+  Lock,
   Pencil,
   Plus,
+  Search,
   Trash2,
+  Unlock,
   X,
 } from 'lucide-react';
+import { VerifiedGuestEntry } from '../db/lockedEmails';
 import { AdminTableTab } from './AdminTopNav';
 import { TypedDeleteConfirmModal } from './TypedDeleteConfirmModal';
+import { UniversityDeleteRestrictedModal } from './UniversityDeleteRestrictedModal';
 import {
   Accommodation,
   AccommodationGender,
@@ -37,14 +42,11 @@ import {
 
 interface AdminPanelViewProps {
   db: DatabaseState;
+  verifiedGuests?: VerifiedGuestEntry[];
   isLoading?: boolean;
   dbError?: string | null;
   activeTable?: AdminTableTab;
   onSelectTable?: (tab: AdminTableTab) => void;
-  showClearAllModal?: boolean;
-  onOpenClearAllModal?: () => void;
-  onCloseClearAllModal?: () => void;
-  onClearAllData: () => Promise<DbActionResult>;
   createUniversity: (p: {
     uni_name: string;
     short_code?: string;
@@ -67,18 +69,44 @@ interface AdminPanelViewProps {
   createEvent: (p: Omit<EventSchedule, 'event_id'>) => Promise<DbActionResult<EventSchedule>>;
   updateEvent: (p: EventSchedule) => Promise<DbActionResult<EventSchedule>>;
   deleteEvent: (id: number) => Promise<DbActionResult>;
+  deleteVerifiedGuest?: (rtdbKey: string, email?: string) => Promise<DbActionResult>;
 }
+
+const buildUniversityDeleteRestrictError = (
+  uni: University,
+  teamCount: number,
+  accCount: number
+) =>
+  `Cannot delete ${uni.uni_name} because it currently has ${teamCount} linked team(s) and ${accCount} accommodation record(s). Please delete all linked teams and accommodation records first before deleting this university.`;
+
+const ADD_NEW_LABEL_BY_TAB: Record<Exclude<AdminTableTab, 'verified_guests'>, string> = {
+  universities: 'Add New University',
+  guests: 'Add New Team',
+  accommodation: 'Add New Accommodation',
+  meals: 'Add New Meal',
+  events: 'Add New Event',
+};
+
+const formatVerifiedDateTime = (raw: string): string => {
+  if (!raw) return '—';
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) return raw;
+  return parsed.toLocaleString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+};
 
 export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   db,
+  verifiedGuests = [],
   isLoading = false,
   dbError = null,
   activeTable: controlledTable,
   onSelectTable,
-  showClearAllModal: controlledClearAllModal,
-  onOpenClearAllModal,
-  onCloseClearAllModal,
-  onClearAllData,
   createUniversity,
   updateUniversity,
   deleteUniversity,
@@ -94,6 +122,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   createEvent,
   updateEvent,
   deleteEvent,
+  deleteVerifiedGuest,
 }) => {
   const [internalTable, setInternalTable] = useState<AdminTableTab>('universities');
   const activeTable = controlledTable ?? internalTable;
@@ -105,24 +134,12 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     }
   };
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-  const [internalClearAllModal, setInternalClearAllModal] = useState(false);
-  const showClearAllModal = controlledClearAllModal ?? internalClearAllModal;
-  const openClearAllModal = () => {
-    if (onOpenClearAllModal) {
-      onOpenClearAllModal();
-    } else {
-      setInternalClearAllModal(true);
-    }
-  };
-  const closeClearAllModal = () => {
-    if (onCloseClearAllModal) {
-      onCloseClearAllModal();
-    } else {
-      setInternalClearAllModal(false);
-    }
-  };
-  const [isClearingAll, setIsClearingAll] = useState(false);
   const [pendingUniDelete, setPendingUniDelete] = useState<{
+    uni: University;
+    teamCount: number;
+    accCount: number;
+  } | null>(null);
+  const [restrictedUniDelete, setRestrictedUniDelete] = useState<{
     uni: University;
     teamCount: number;
     accCount: number;
@@ -188,6 +205,9 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const [eventBuilding, setEventBuilding] = useState('');
   const [eventRoom, setEventRoom] = useState('');
 
+  // Verified_Guests filter
+  const [verifiedGuestQuery, setVerifiedGuestQuery] = useState('');
+
   const effectiveGuestUniId: number | '' =
     guestUniId !== '' && db.universities.some((u) => u.uni_id === guestUniId)
       ? guestUniId
@@ -202,6 +222,24 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     if (effectiveAccUniId === '') return [];
     return db.guestsTeams.filter((g) => g.uni_id === effectiveAccUniId);
   }, [db.guestsTeams, effectiveAccUniId]);
+
+  const filteredVerifiedGuests = useMemo(() => {
+    const q = verifiedGuestQuery.trim().toLowerCase();
+    if (!q) return verifiedGuests;
+    return verifiedGuests.filter(({ record }) => {
+      const matchedUni = db.universities.find((u) => u.uni_id === record.uni_id);
+      const uniCode = (record.short_code || matchedUni?.short_code || '').toLowerCase();
+      const uniNameVal = (record.uni_name || matchedUni?.uni_name || '').toLowerCase();
+      const guestNameVal = (record.name || '').toLowerCase();
+      const guestEmailVal = (record.email || '').toLowerCase();
+      return (
+        guestNameVal.includes(q) ||
+        guestEmailVal.includes(q) ||
+        uniCode.includes(q) ||
+        uniNameVal.includes(q)
+      );
+    });
+  }, [verifiedGuests, verifiedGuestQuery, db.universities]);
 
   const closeForm = () => {
     setShowForm(false);
@@ -247,55 +285,73 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     }
   };
 
-  const handleOpenUniversityDelete = (uni: University) => {
-    const linkedTeams = db.guestsTeams.filter((g) => g.uni_id === uni.uni_id);
-    const linkedTeamIds = new Set(linkedTeams.map((g) => g.guest_id));
-    const linkedAcc = db.accommodations.filter(
-      (a) => a.uni_id === uni.uni_id || (a.guest_id !== null && linkedTeamIds.has(a.guest_id))
+  const getLinkedChildrenForUniversity = (uniId: number) => {
+    const targetUniId = Number(uniId);
+    const linkedTeams = db.guestsTeams.filter((g) => Number(g.uni_id) === targetUniId);
+    const linkedTeamIds = new Set(linkedTeams.map((g) => Number(g.guest_id)));
+    const linkedAccommodations = db.accommodations.filter(
+      (a) =>
+        Number(a.uni_id) === targetUniId ||
+        (a.guest_id !== null && a.guest_id !== undefined && linkedTeamIds.has(Number(a.guest_id)))
     );
+    return { linkedTeams, linkedAccommodations };
+  };
+
+  const handleOpenUniversityDelete = (uni: University) => {
+    const { linkedTeams, linkedAccommodations } = getLinkedChildrenForUniversity(uni.uni_id);
+    if (linkedTeams.length > 0 || linkedAccommodations.length > 0) {
+      setPendingUniDelete(null);
+      setRestrictedUniDelete({
+        uni,
+        teamCount: linkedTeams.length,
+        accCount: linkedAccommodations.length,
+      });
+      setFeedback({
+        type: 'err',
+        text: buildUniversityDeleteRestrictError(
+          uni,
+          linkedTeams.length,
+          linkedAccommodations.length
+        ),
+      });
+      return;
+    }
+    setRestrictedUniDelete(null);
     setPendingUniDelete({
       uni,
-      teamCount: linkedTeams.length,
-      accCount: linkedAcc.length,
+      teamCount: 0,
+      accCount: 0,
     });
   };
 
   const handleConfirmUniversityDelete = async () => {
     if (!pendingUniDelete || deletingKey) return;
-    const { uni, teamCount, accCount } = pendingUniDelete;
+    const { uni } = pendingUniDelete;
+    const { linkedTeams, linkedAccommodations } = getLinkedChildrenForUniversity(uni.uni_id);
+    if (linkedTeams.length > 0 || linkedAccommodations.length > 0) {
+      setPendingUniDelete(null);
+      setRestrictedUniDelete({
+        uni,
+        teamCount: linkedTeams.length,
+        accCount: linkedAccommodations.length,
+      });
+      setFeedback({
+        type: 'err',
+        text: buildUniversityDeleteRestrictError(
+          uni,
+          linkedTeams.length,
+          linkedAccommodations.length
+        ),
+      });
+      return;
+    }
     setDeletingKey(`uni-${uni.uni_id}`);
     try {
-      const sqlNote =
-        teamCount > 0 || accCount > 0
-          ? `DELETE FROM Universities WHERE uni_id=${uni.uni_id} CASCADE (${teamCount} team(s), ${accCount} accommodation(s) removed);`
-          : `DELETE FROM Universities WHERE uni_id=${uni.uni_id};`;
-      await handleActionResult(deleteUniversity(uni.uni_id, true), sqlNote);
+      const sqlNote = `DELETE FROM Universities WHERE uni_id=${uni.uni_id};`;
+      await handleActionResult(deleteUniversity(uni.uni_id, false), sqlNote);
       setPendingUniDelete(null);
     } finally {
       setDeletingKey(null);
-    }
-  };
-
-  const handleConfirmClearAll = async () => {
-    if (isClearingAll) return;
-    setIsClearingAll(true);
-    try {
-      const res = await onClearAllData();
-      closeClearAllModal();
-      if (res.ok) {
-        closeForm();
-        setFeedback({
-          type: 'ok',
-          text: 'All event data cleared across Universities, Guests_Teams, Accommodation, Meals, and Events_Schedule.',
-        });
-      } else {
-        setFeedback({
-          type: 'err',
-          text: res.error ?? 'Failed to clear event data from Firebase.',
-        });
-      }
-    } finally {
-      setIsClearingAll(false);
     }
   };
 
@@ -314,6 +370,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
   // --- Open Create / Edit Helpers ---
   const openCreateForm = () => {
+    if (activeTable === 'verified_guests') return;
     setFeedback(null);
     if (activeTable === 'universities') {
       setEditingUniId(null);
@@ -425,6 +482,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     { id: 'accommodation', label: 'Accommodation', count: db.accommodations.length },
     { id: 'meals', label: 'Meals', count: db.meals.length },
     { id: 'events', label: 'Events_Schedule', count: db.eventsSchedule.length },
+    { id: 'verified_guests', label: 'Verified_Guests', count: verifiedGuests.length },
   ];
 
   const getUniCode = (uniId: number) =>
@@ -437,33 +495,22 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Header & Top Controls */}
-      <div className="flex flex-col gap-4 border-b border-slate-200 pb-6 md:flex-row md:items-end md:justify-between">
+      {/* Header */}
+      <div className="border-b border-slate-200 pb-6 dark:border-slate-800">
         <div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
+          <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl dark:text-white">
             Admin Database Manager
           </h1>
-          <p className="mt-1 text-sm text-slate-600">
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
             Manage Universities, Teams &amp; Coaches, and strictly segregated Male &amp; Female
             Student/Teacher Rest &amp; Night Stay records (university-wide or team-specific).
           </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={openClearAllModal}
-            className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100 whitespace-nowrap"
-          >
-            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Clear All Event Data</span>
-          </button>
         </div>
       </div>
 
       {/* Entity Switcher + Add Row Action */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1">
+        <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 dark:border dark:border-slate-800 dark:bg-slate-900">
           {tabs.map((t) => {
             const active = activeTable === t.id;
             return (
@@ -478,7 +525,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 className={`min-h-[38px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap tabular-nums ${
                   active
                     ? 'bg-[#2563EB] text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
                 }`}
               >
                 <span className="font-mono">{t.label}</span> ({t.count})
@@ -487,22 +534,24 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           })}
         </div>
 
-        <button
-          type="button"
-          onClick={openCreateForm}
-          className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0"
-        >
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          <span>Add New Record</span>
-        </button>
+        {activeTable !== 'verified_guests' && (
+          <button
+            type="button"
+            onClick={openCreateForm}
+            className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            <span>{ADD_NEW_LABEL_BY_TAB[activeTable]}</span>
+          </button>
+        )}
       </div>
 
       {isLoading && (
         <div
           role="status"
-          className="flex items-center gap-2.5 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-xs font-medium text-blue-900"
+          className="flex items-center gap-2.5 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-xs font-medium text-blue-900 dark:border-blue-500/30 dark:bg-blue-950/40 dark:text-blue-200"
         >
-          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#2563EB]" aria-hidden="true" />
+          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#2563EB] dark:text-blue-400" aria-hidden="true" />
           <span>Loading live records from Firebase Realtime Database...</span>
         </div>
       )}
@@ -510,9 +559,9 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       {dbError && !feedback && (
         <div
           role="alert"
-          className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-900"
+          className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-900 dark:border-rose-500/30 dark:bg-rose-950/40 dark:text-rose-200"
         >
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" aria-hidden="true" />
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700 dark:text-rose-400" aria-hidden="true" />
           <span>{dbError}</span>
         </div>
       )}
@@ -523,23 +572,25 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           role={feedback.type === 'err' ? 'alert' : 'status'}
           className={`flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
             feedback.type === 'ok'
-              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-              : 'border-rose-200 bg-rose-50 text-rose-900'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-500/30 dark:bg-emerald-950/40 dark:text-emerald-200'
+              : 'border-rose-200 bg-rose-50 text-rose-900 dark:border-rose-500/30 dark:bg-rose-950/40 dark:text-rose-200'
           }`}
         >
           <div className="flex items-start gap-2">
             {feedback.type === 'ok' ? (
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
             ) : (
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" aria-hidden="true" />
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700 dark:text-rose-400" aria-hidden="true" />
             )}
-            <span className="font-mono leading-relaxed">{feedback.text}</span>
+            <span className={feedback.type === 'err' ? 'font-medium leading-relaxed' : 'font-mono leading-relaxed'}>
+              {feedback.text}
+            </span>
           </div>
           <button
             type="button"
             onClick={() => setFeedback(null)}
             aria-label="Dismiss notification"
-            className="rounded p-1 hover:bg-black/5"
+            className="rounded p-1 hover:bg-black/5 dark:hover:bg-white/10"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -548,9 +599,9 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
       {/* Expandable Insert / Update Form */}
       {showForm && (
-        <div className="rounded-xl border border-slate-300 bg-white p-5 sm:p-6">
-          <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-            <h2 className="font-display text-base font-semibold text-slate-900">
+        <div className="rounded-xl border border-slate-300 bg-white p-5 transition-colors sm:p-6 dark:border-slate-700 dark:bg-slate-900">
+          <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
+            <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
               {activeTable === 'universities' &&
                 (editingUniId ? `UPDATE Universities (uni_id=${editingUniId})` : 'INSERT INTO Universities')}
               {activeTable === 'guests' &&
@@ -565,7 +616,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             <button
               type="button"
               onClick={closeForm}
-              className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
+              className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
               aria-label="Close form"
             >
               <X className="h-4 w-4" />
@@ -650,7 +701,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             >
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                 <div>
-                  <label htmlFor="admin-uni-name" className="block text-xs font-medium text-slate-700">
+                  <label htmlFor="admin-uni-name" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                     University Name
                   </label>
                   <input
@@ -661,9 +712,9 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                     value={uniName}
                     onChange={(e) => setUniName(e.target.value)}
                     placeholder="e.g. Khulna University of Engineering and Technology"
-                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 disabled:bg-slate-50"
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 disabled:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500 dark:disabled:bg-slate-800/50"
                   />
-                  <p className="mt-1.5 text-[11px] text-slate-500">
+                  <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
                     Automatically searches Wikimedia Commons for a real campus photograph and saves
                     it to Firebase in real time.
                   </p>
@@ -672,10 +723,10 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 <div>
                   <label
                     htmlFor="admin-uni-custom-photo"
-                    className="block text-xs font-medium text-slate-700"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300"
                   >
                     Custom Real Photo URL{' '}
-                    <span className="font-normal text-slate-400">(Optional)</span>
+                    <span className="font-normal text-slate-400 dark:text-slate-500">(Optional)</span>
                   </label>
                   <input
                     id="admin-uni-custom-photo"
@@ -685,21 +736,21 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                     value={customPhotoUrl}
                     onChange={(e) => setCustomPhotoUrl(e.target.value)}
                     placeholder="https://upload.wikimedia.org/wikipedia/commons/... (leave blank to auto-fetch)"
-                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 disabled:bg-slate-50"
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 disabled:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500 dark:disabled:bg-slate-800/50"
                   />
-                  <p className="mt-1.5 text-[11px] text-slate-500">
+                  <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
                     Paste a direct real campus photo URL here to override automatic search.
                   </p>
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4 sm:grid-cols-2 dark:border-slate-800 dark:bg-slate-800/40">
                 <div>
                   <label
                     htmlFor="admin-uni-male-passcode"
-                    className="flex items-center gap-1.5 text-xs font-semibold text-indigo-900"
+                    className="flex items-center gap-1.5 text-xs font-semibold text-indigo-900 dark:text-indigo-300"
                   >
-                    <KeyRound className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />
+                    <KeyRound className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
                     <span>Male Passcode</span>
                   </label>
                   <input
@@ -713,9 +764,9 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                       if (feedback?.type === 'err') setFeedback(null);
                     }}
                     placeholder="e.g. BUET-M26"
-                    className="mt-1.5 block min-h-[42px] w-full rounded-lg border border-indigo-200 bg-white px-3 py-2 font-mono text-sm font-semibold text-slate-900 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 disabled:bg-slate-50"
+                    className="mt-1.5 block min-h-[42px] w-full rounded-lg border border-indigo-200 bg-white px-3 py-2 font-mono text-sm font-semibold text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 disabled:bg-slate-50 dark:border-indigo-500/40 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500 dark:disabled:bg-slate-800/50"
                   />
-                  <p className="mt-1 text-[11px] text-slate-500">
+                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
                     Locks guest login sessions to Male Wing rooms only.
                   </p>
                 </div>
@@ -723,9 +774,9 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 <div>
                   <label
                     htmlFor="admin-uni-female-passcode"
-                    className="flex items-center gap-1.5 text-xs font-semibold text-rose-900"
+                    className="flex items-center gap-1.5 text-xs font-semibold text-rose-900 dark:text-rose-300"
                   >
-                    <KeyRound className="h-3.5 w-3.5 text-rose-600" aria-hidden="true" />
+                    <KeyRound className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400" aria-hidden="true" />
                     <span>Female Passcode</span>
                   </label>
                   <input
@@ -739,9 +790,9 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                       if (feedback?.type === 'err') setFeedback(null);
                     }}
                     placeholder="e.g. BUET-F26"
-                    className="mt-1.5 block min-h-[42px] w-full rounded-lg border border-rose-200 bg-white px-3 py-2 font-mono text-sm font-semibold text-slate-900 focus:border-rose-500 focus:outline-none focus:ring-2 focus:ring-rose-500/20 disabled:bg-slate-50"
+                    className="mt-1.5 block min-h-[42px] w-full rounded-lg border border-rose-200 bg-white px-3 py-2 font-mono text-sm font-semibold text-slate-900 placeholder:text-slate-400 focus:border-rose-500 focus:outline-none focus:ring-2 focus:ring-rose-500/20 disabled:bg-slate-50 dark:border-rose-500/40 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500 dark:disabled:bg-slate-800/50"
                   />
-                  <p className="mt-1 text-[11px] text-slate-500">
+                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
                     Locks guest login sessions to Female Wing rooms only.
                   </p>
                 </div>
@@ -751,9 +802,9 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   malePasscode.trim().toLowerCase() === femalePasscode.trim().toLowerCase() && (
                     <div
                       role="alert"
-                      className="flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800 sm:col-span-2"
+                      className="flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800 sm:col-span-2 dark:border-rose-500/30 dark:bg-rose-950/40 dark:text-rose-200"
                     >
-                      <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-600" aria-hidden="true" />
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" aria-hidden="true" />
                       <span>
                         Male Passcode and Female Passcode must be different (case-insensitive).
                       </span>
@@ -786,7 +837,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   type="button"
                   disabled={isSavingUni}
                   onClick={closeForm}
-                  className="min-h-[42px] rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  className="min-h-[42px] rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
                   Cancel
                 </button>
@@ -832,7 +883,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4"
             >
               <div>
-                <label className="block text-xs font-medium text-slate-700">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                   University (FK: uni_id)
                 </label>
                 <select
@@ -841,7 +892,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                     setGuestUniId(e.target.value === '' ? '' : Number(e.target.value));
                     if (feedback?.type === 'err') setFeedback(null);
                   }}
-                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 >
                   <option value="">Select University</option>
                   {db.universities.map((u) => (
@@ -852,7 +903,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                   Team Name
                 </label>
                 <input
@@ -861,11 +912,11 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   value={teamName}
                   onChange={(e) => setTeamName(e.target.value)}
                   placeholder="e.g. KUET_ByteForce"
-                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                   Coach / Faculty Lead Name
                 </label>
                 <input
@@ -874,18 +925,18 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   value={coachName}
                   onChange={(e) => setCoachName(e.target.value)}
                   placeholder="e.g. Dr. Kamrul Hasan"
-                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700">Contact No</label>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Contact No</label>
                 <input
                   type="text"
                   required
                   value={contactNo}
                   onChange={(e) => setContactNo(e.target.value)}
                   placeholder="+88017..."
-                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm"
+                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                 />
               </div>
               <div className="flex items-end gap-2 sm:col-span-2 lg:col-span-4">
@@ -898,7 +949,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 <button
                   type="button"
                   onClick={closeForm}
-                  className="min-h-[42px] rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="min-h-[42px] rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
                   Cancel
                 </button>
@@ -962,13 +1013,13 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               }}
               className="mt-4 space-y-4"
             >
-              <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+              <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-300">
                 Assign separate Male and Female records for Student or Teacher cohorts in each
                 university, or pick a specific team to assign a custom room override.
               </p>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                     University (FK: uni_id)
                   </label>
                   <select
@@ -978,7 +1029,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                       setAccGuestId('');
                       if (feedback?.type === 'err') setFeedback(null);
                     }}
-                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                   >
                     <option value="">Select University</option>
                     {db.universities.map((u) => (
@@ -989,14 +1040,14 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700">Role</label>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Role</label>
                   <select
                     value={accRole}
                     onChange={(e) => {
                       setAccRole(e.target.value as GuestRole | '');
                       if (feedback?.type === 'err') setFeedback(null);
                     }}
-                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                   >
                     <option value="">Select Role</option>
                     <option value="Student">Student</option>
@@ -1004,7 +1055,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                     Team Scope (Optional FK)
                   </label>
                   <select
@@ -1013,7 +1064,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                     onChange={(e) =>
                       setAccGuestId(e.target.value === '' ? '' : Number(e.target.value))
                     }
-                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:bg-slate-50 disabled:text-slate-400"
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:disabled:bg-slate-800/50 dark:disabled:text-slate-500"
                   >
                     <option value="">
                       {effectiveAccUniId === ''
@@ -1028,7 +1079,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                     Wing Gender (CHECK)
                   </label>
                   <select
@@ -1050,7 +1101,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                         }
                       }
                     }}
-                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                   >
                     <option value="">Select Wing Gender</option>
                     <option value="Male">Male Wing</option>
@@ -1061,7 +1112,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
                 <div className="lg:col-span-2">
-                  <label className="block text-xs font-medium text-slate-700">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                     Journey Rest Building
                   </label>
                   <input
@@ -1069,22 +1120,22 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                     required
                     value={restBuilding}
                     onChange={(e) => setRestBuilding(e.target.value)}
-                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700">Rest Room No</label>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Rest Room No</label>
                   <input
                     type="text"
                     required
                     value={restRoom}
                     onChange={(e) => setRestRoom(e.target.value)}
                     placeholder="e.g. M-112"
-                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm"
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                   />
                 </div>
                 <div className="lg:col-span-2">
-                  <label className="block text-xs font-medium text-slate-700">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                     Night Stay Building
                   </label>
                   <input
@@ -1092,43 +1143,43 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                     required
                     value={nightBuilding}
                     onChange={(e) => setNightBuilding(e.target.value)}
-                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700">Night Floor</label>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Night Floor</label>
                   <input
                     type="text"
                     required
                     value={nightFloor}
                     onChange={(e) => setNightFloor(e.target.value)}
                     placeholder="e.g. 2nd Floor"
-                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700">Night Room No</label>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Night Room No</label>
                   <input
                     type="text"
                     required
                     value={nightRoom}
                     onChange={(e) => setNightRoom(e.target.value)}
                     placeholder="e.g. 214-A"
-                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm"
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700">Volunteer Name</label>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Volunteer Name</label>
                   <input
                     type="text"
                     required
                     value={volunteerName}
                     onChange={(e) => setVolunteerName(e.target.value)}
-                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                   />
                 </div>
                 <div className="lg:col-span-2">
-                  <label className="block text-xs font-medium text-slate-700">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                     Volunteer Phone
                   </label>
                   <input
@@ -1137,13 +1188,13 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                     value={volunteerPhone}
                     onChange={(e) => setVolunteerPhone(e.target.value)}
                     placeholder="+88017..."
-                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm"
+                    className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                   Direction from Main Gate
                 </label>
                 <textarea
@@ -1152,21 +1203,21 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   value={gateDirection}
                   onChange={(e) => setGateDirection(e.target.value)}
                   placeholder="Clear walking directions from the campus Main Gate..."
-                  className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                 />
               </div>
 
               <div className="flex items-center gap-2">
                 <button
                   type="submit"
-                  className="min-h-[42px] rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                  className="min-h-[42px] rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-[#2563EB] dark:hover:bg-blue-700"
                 >
                   {editingAccId !== null ? 'Save Allocation' : 'Insert Accommodation'}
                 </button>
                 <button
                   type="button"
                   onClick={closeForm}
-                  className="min-h-[42px] rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="min-h-[42px] rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
                   Cancel
                 </button>
@@ -1212,7 +1263,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4"
             >
               <div>
-                <label className="block text-xs font-medium text-slate-700">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                   Meal Type (CHECK)
                 </label>
                 <select
@@ -1221,7 +1272,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                     setMealType(e.target.value as MealType | '');
                     if (feedback?.type === 'err') setFeedback(null);
                   }}
-                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 >
                   <option value="">Select Meal Type</option>
                   <option value="Breakfast">Breakfast</option>
@@ -1231,49 +1282,49 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700">Meal Time</label>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Meal Time</label>
                 <input
                   type="text"
                   required
                   value={mealTime}
                   onChange={(e) => setMealTime(e.target.value)}
                   placeholder="01:15 PM – 02:30 PM"
-                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm"
+                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700">Building Name</label>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Building Name</label>
                 <input
                   type="text"
                   required
                   value={mealBuilding}
                   onChange={(e) => setMealBuilding(e.target.value)}
                   placeholder="Central Cafeteria Complex"
-                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700">Room / Venue</label>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Room / Venue</label>
                 <input
                   type="text"
                   required
                   value={mealVenue}
                   onChange={(e) => setMealVenue(e.target.value)}
                   placeholder="Main Dining Hall"
-                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                 />
               </div>
               <div className="flex items-center gap-2 sm:col-span-2 lg:col-span-4">
                 <button
                   type="submit"
-                  className="min-h-[42px] rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                  className="min-h-[42px] rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-[#2563EB] dark:hover:bg-blue-700"
                 >
                   {editingMealId !== null ? 'Save Meal' : 'Insert Meal'}
                 </button>
                 <button
                   type="button"
                   onClick={closeForm}
-                  className="min-h-[42px] rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="min-h-[42px] rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
                   Cancel
                 </button>
@@ -1321,18 +1372,18 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
             >
               <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-slate-700">Event Title</label>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Event Title</label>
                 <input
                   type="text"
                   required
                   value={eventTitle}
                   onChange={(e) => setEventTitle(e.target.value)}
                   placeholder="e.g. Closing Ceremony & Prize Distribution"
-                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                   Event Type (CHECK)
                 </label>
                 <select
@@ -1341,7 +1392,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                     setEventType(e.target.value as EventType | '');
                     if (feedback?.type === 'err') setFeedback(null);
                   }}
-                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 >
                   <option value="">Select Event Type</option>
                   <option value="Reporting">Reporting</option>
@@ -1350,49 +1401,49 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700">Start Time</label>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Start Time</label>
                 <input
                   type="text"
                   required
                   value={eventTime}
                   onChange={(e) => setEventTime(e.target.value)}
                   placeholder="06:00 PM – 07:45 PM"
-                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm"
+                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700">Building Name</label>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Building Name</label>
                 <input
                   type="text"
                   required
                   value={eventBuilding}
                   onChange={(e) => setEventBuilding(e.target.value)}
                   placeholder="Central Auditorium"
-                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700">Room / Hall No</label>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Room / Hall No</label>
                 <input
                   type="text"
                   required
                   value={eventRoom}
                   onChange={(e) => setEventRoom(e.target.value)}
                   placeholder="Main Hall"
-                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  className="mt-1 block min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
                 />
               </div>
               <div className="flex items-center gap-2 sm:col-span-2 lg:col-span-3">
                 <button
                   type="submit"
-                  className="min-h-[42px] rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                  className="min-h-[42px] rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-[#2563EB] dark:hover:bg-blue-700"
                 >
                   {editingEventId !== null ? 'Save Event' : 'Insert Event'}
                 </button>
                 <button
                   type="button"
                   onClick={closeForm}
-                  className="min-h-[42px] rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="min-h-[42px] rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
                   Cancel
                 </button>
@@ -1403,12 +1454,12 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       )}
 
       {/* Data Tables */}
-      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white transition-colors dark:border-slate-800 dark:bg-slate-900">
         <div className="overflow-x-auto">
           {activeTable === 'universities' && (
             <table className="w-full min-w-[760px] border-collapse text-left text-xs">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-800/70 dark:text-slate-300">
                   <th className="px-4 py-3 font-mono font-semibold">uni_id (PK)</th>
                   <th className="px-4 py-3 font-mono font-semibold">short_code</th>
                   <th className="px-4 py-3 font-mono font-semibold">uni_name &amp; campus photo</th>
@@ -1418,7 +1469,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                       <button
                         type="button"
                         onClick={() => setShowUniPasscodes((prev) => !prev)}
-                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900"
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 dark:hover:text-white"
                         aria-label={showUniPasscodes ? 'Hide passcodes' : 'Show passcodes'}
                       >
                         {showUniPasscodes ? (
@@ -1438,24 +1489,30 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   <th className="px-4 py-3 text-right font-semibold">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {db.universities.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="px-4 py-8 text-center text-xs text-slate-500">
-                      No universities recorded. Click &ldquo;Add New Record&rdquo; to add one.
+                    <td colSpan={5} className="px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                      No universities recorded. Click &ldquo;Add New University&rdquo; to add one.
                     </td>
                   </tr>
                 ) : (
                   db.universities.map((u) => {
                     const maleKey = `${u.uni_id}-male`;
                     const femaleKey = `${u.uni_id}-female`;
+                    const { linkedTeams, linkedAccommodations } = getLinkedChildrenForUniversity(
+                      u.uni_id
+                    );
+                    const hasLinkedChildren =
+                      linkedTeams.length > 0 || linkedAccommodations.length > 0;
+                    const lockReason = `Locked (ON DELETE RESTRICT): ${linkedTeams.length} team(s) and ${linkedAccommodations.length} accommodation record(s) are still linked.`;
                     return (
-                      <tr key={u.uni_id} className="hover:bg-slate-50/70">
-                        <td className="px-4 py-3 font-mono text-slate-500 tabular-nums">{u.uni_id}</td>
-                        <td className="px-4 py-3 font-mono font-semibold text-teal-800">
+                      <tr key={u.uni_id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/50">
+                        <td className="px-4 py-3 font-mono text-slate-500 tabular-nums dark:text-slate-400">{u.uni_id}</td>
+                        <td className="px-4 py-3 font-mono font-semibold text-teal-800 dark:text-teal-300">
                           {u.short_code}
                         </td>
-                        <td className="px-4 py-3 font-medium text-slate-900">
+                        <td className="px-4 py-3 font-medium text-slate-900 dark:text-white">
                           <div className="flex items-center gap-3">
                             <img
                               key={u.imageUrl ?? 'artwork'}
@@ -1475,7 +1532,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                                   );
                                 }
                               }}
-                              className="h-8 w-12 shrink-0 rounded-md border border-slate-200 object-cover bg-slate-100"
+                              className="h-8 w-12 shrink-0 rounded-md border border-slate-200 bg-slate-100 object-cover dark:border-slate-700 dark:bg-slate-800"
                             />
                             <span>{u.uni_name}</span>
                           </div>
@@ -1483,8 +1540,8 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                         <td className="px-4 py-3">
                           <div className="flex flex-wrap items-center gap-2">
                             {u.malePasscode ? (
-                              <span className="inline-flex items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-900">
-                                <span className="text-indigo-700">M:</span>
+                              <span className="inline-flex items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-900 dark:border-indigo-500/30 dark:bg-indigo-950/60 dark:text-indigo-200">
+                                <span className="text-indigo-700 dark:text-indigo-300">M:</span>
                                 <span className="font-mono">
                                   {showUniPasscodes ? u.malePasscode : '••••••••'}
                                 </span>
@@ -1493,24 +1550,24 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                                   onClick={() => void handleCopyPasscode(maleKey, u.malePasscode)}
                                   title="Copy Male Passcode"
                                   aria-label={`Copy Male Passcode for ${u.short_code}`}
-                                  className="ml-0.5 rounded p-0.5 text-indigo-600 transition-colors hover:bg-indigo-100 hover:text-indigo-900"
+                                  className="ml-0.5 rounded p-0.5 text-indigo-600 transition-colors hover:bg-indigo-100 hover:text-indigo-900 dark:text-indigo-300 dark:hover:bg-indigo-900/60 dark:hover:text-white"
                                 >
                                   {copiedPasscodeKey === maleKey ? (
-                                    <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                                    <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                                   ) : (
                                     <Copy className="h-3 w-3" aria-hidden="true" />
                                   )}
                                 </button>
                               </span>
                             ) : (
-                              <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800">
+                              <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800 dark:border-amber-500/30 dark:bg-amber-950/50 dark:text-amber-300">
                                 M: Not set
                               </span>
                             )}
 
                             {u.femalePasscode ? (
-                              <span className="inline-flex items-center gap-1.5 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-900">
-                                <span className="text-rose-700">F:</span>
+                              <span className="inline-flex items-center gap-1.5 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-900 dark:border-rose-500/30 dark:bg-rose-950/60 dark:text-rose-200">
+                                <span className="text-rose-700 dark:text-rose-300">F:</span>
                                 <span className="font-mono">
                                   {showUniPasscodes ? u.femalePasscode : '••••••••'}
                                 </span>
@@ -1519,17 +1576,17 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                                   onClick={() => void handleCopyPasscode(femaleKey, u.femalePasscode)}
                                   title="Copy Female Passcode"
                                   aria-label={`Copy Female Passcode for ${u.short_code}`}
-                                  className="ml-0.5 rounded p-0.5 text-rose-600 transition-colors hover:bg-rose-100 hover:text-rose-900"
+                                  className="ml-0.5 rounded p-0.5 text-rose-600 transition-colors hover:bg-rose-100 hover:text-rose-900 dark:text-rose-300 dark:hover:bg-rose-900/60 dark:hover:text-white"
                                 >
                                   {copiedPasscodeKey === femaleKey ? (
-                                    <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                                    <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                                   ) : (
                                     <Copy className="h-3 w-3" aria-hidden="true" />
                                   )}
                                 </button>
                               </span>
                             ) : (
-                              <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800">
+                              <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800 dark:border-amber-500/30 dark:bg-amber-950/50 dark:text-amber-300">
                                 F: Not set
                               </span>
                             )}
@@ -1540,7 +1597,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                             <button
                               type="button"
                               onClick={() => startEditUni(u)}
-                              className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                              className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
                               aria-label={`Edit ${u.short_code}`}
                             >
                               <Pencil className="h-3.5 w-3.5" />
@@ -1548,11 +1605,25 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                             <button
                               type="button"
                               disabled={deletingKey === `uni-${u.uni_id}`}
+                              aria-disabled={hasLinkedChildren || deletingKey === `uni-${u.uni_id}`}
                               onClick={() => handleOpenUniversityDelete(u)}
-                              className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-rose-600 hover:bg-rose-50 disabled:opacity-40"
-                              aria-label={`Delete ${u.short_code}`}
+                              title={hasLinkedChildren ? lockReason : `Delete ${u.short_code}`}
+                              className={`inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md transition-colors disabled:opacity-40 ${
+                                hasLinkedChildren
+                                  ? 'cursor-not-allowed bg-slate-100 text-slate-400 hover:bg-slate-100 dark:bg-slate-800/80 dark:text-slate-500 dark:hover:bg-slate-800/80'
+                                  : 'text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/50'
+                              }`}
+                              aria-label={
+                                hasLinkedChildren
+                                  ? `Delete ${u.short_code} locked (${linkedTeams.length} linked teams, ${linkedAccommodations.length} linked accommodations)`
+                                  : `Delete ${u.short_code}`
+                              }
                             >
-                              <Trash2 className="h-3.5 w-3.5" />
+                              {hasLinkedChildren ? (
+                                <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                              ) : (
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              )}
                             </button>
                           </div>
                         </td>
@@ -1567,7 +1638,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           {activeTable === 'guests' && (
             <table className="w-full min-w-[680px] border-collapse text-left text-xs">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-800/70 dark:text-slate-300">
                   <th className="px-4 py-3 font-mono font-semibold">guest_id (PK)</th>
                   <th className="px-4 py-3 font-mono font-semibold">uni_id (FK)</th>
                   <th className="px-4 py-3 font-mono font-semibold">team_name</th>
@@ -1576,25 +1647,25 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   <th className="px-4 py-3 text-right font-semibold">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {db.guestsTeams.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="px-4 py-8 text-center text-xs text-slate-500">
-                      No teams recorded. Click &ldquo;Add New Record&rdquo; to register a team.
+                    <td colSpan={6} className="px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                      No teams recorded. Click &ldquo;Add New Team&rdquo; to register a team.
                     </td>
                   </tr>
                 ) : (
                   db.guestsTeams.map((g) => (
-                    <tr key={g.guest_id} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-3 font-mono text-slate-500 tabular-nums">
+                    <tr key={g.guest_id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/50">
+                      <td className="px-4 py-3 font-mono text-slate-500 tabular-nums dark:text-slate-400">
                         {g.guest_id}
                       </td>
-                      <td className="px-4 py-3 font-mono text-slate-700">
+                      <td className="px-4 py-3 font-mono text-slate-700 dark:text-slate-300">
                         {g.uni_id} ({getUniCode(g.uni_id)})
                       </td>
-                      <td className="px-4 py-3 font-semibold text-slate-900">{g.team_name}</td>
-                      <td className="px-4 py-3 text-slate-700">{g.coach_name}</td>
-                      <td className="px-4 py-3 font-mono text-slate-600 tabular-nums">
+                      <td className="px-4 py-3 font-semibold text-slate-900 dark:text-white">{g.team_name}</td>
+                      <td className="px-4 py-3 text-slate-700 dark:text-slate-300">{g.coach_name}</td>
+                      <td className="px-4 py-3 font-mono text-slate-600 tabular-nums dark:text-slate-300">
                         {g.contact_no}
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
@@ -1602,7 +1673,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                           <button
                             type="button"
                             onClick={() => startEditGuest(g)}
-                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-slate-600 hover:bg-slate-100"
+                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
                             aria-label={`Edit ${g.team_name}`}
                           >
                             <Pencil className="h-3.5 w-3.5" />
@@ -1612,21 +1683,41 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                             disabled={deletingKey === `guest-${g.guest_id}`}
                             onClick={() => {
                               const overrideAccCount = db.accommodations.filter(
-                                (a) => a.guest_id === g.guest_id
+                                (a) =>
+                                  a.guest_id !== null &&
+                                  a.guest_id !== undefined &&
+                                  Number(a.guest_id) === Number(g.guest_id)
                               ).length;
+                              const uniDefaultAccCount = db.accommodations.filter(
+                                (a) =>
+                                  Number(a.uni_id) === Number(g.uni_id) &&
+                                  (a.guest_id === null || a.guest_id === undefined)
+                              ).length;
+                              const cascadeMessage =
+                                overrideAccCount > 0
+                                  ? `ON DELETE CASCADE: Deleting this team will also automatically delete ${overrideAccCount} team-specific accommodation record(s) linked to it.${
+                                      uniDefaultAccCount > 0
+                                        ? ` ${uniDefaultAccCount} university-wide default accommodation record(s) (guest_id IS NULL) will remain preserved.`
+                                        : ''
+                                    }`
+                                  : `ON DELETE CASCADE: Any team-specific accommodation records linked to this team will also be automatically deleted (0 currently linked).${
+                                      uniDefaultAccCount > 0
+                                        ? ` ${uniDefaultAccCount} university-wide default accommodation record(s) (guest_id IS NULL) will remain preserved.`
+                                        : ''
+                                    }`;
                               setPendingRowDelete({
                                 rowKey: `guest-${g.guest_id}`,
                                 recordSummary: `Team "${g.team_name}" (${getUniCode(g.uni_id)})`,
                                 requiredPhrase: 'I want to delete my team',
-                                extraWarning:
-                                  overrideAccCount > 0
-                                    ? `This will also remove ${overrideAccCount} team-specific accommodation override record(s).`
-                                    : undefined,
+                                extraWarning: cascadeMessage,
                                 action: () => deleteGuestTeam(g.guest_id),
-                                successMsg: `DELETE FROM Guests_Teams WHERE guest_id=${g.guest_id};`,
+                                successMsg:
+                                  overrideAccCount > 0
+                                    ? `DELETE FROM Guests_Teams WHERE guest_id=${g.guest_id}; (ON DELETE CASCADE removed ${overrideAccCount} team-specific accommodation record(s))`
+                                    : `DELETE FROM Guests_Teams WHERE guest_id=${g.guest_id};`,
                               });
                             }}
-                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-rose-600 hover:bg-rose-50 disabled:opacity-40"
+                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-rose-600 hover:bg-rose-50 disabled:opacity-40 dark:text-rose-400 dark:hover:bg-rose-950/50"
                             aria-label={`Delete ${g.team_name}`}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -1643,7 +1734,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           {activeTable === 'accommodation' && (
             <table className="w-full min-w-[860px] border-collapse text-left text-xs">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-800/70 dark:text-slate-300">
                   <th className="px-4 py-3 font-mono font-semibold">acc_id</th>
                   <th className="px-4 py-3 font-mono font-semibold">Cohort &amp; Scope</th>
                   <th className="px-4 py-3 font-mono font-semibold">Rest Room</th>
@@ -1652,48 +1743,48 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   <th className="px-4 py-3 text-right font-semibold">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {db.accommodations.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="px-4 py-8 text-center text-xs text-slate-500">
-                      No accommodation allocations recorded. Click &ldquo;Add New Record&rdquo; to assign rooms.
+                    <td colSpan={6} className="px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                      No accommodation allocations recorded. Click &ldquo;Add New Accommodation&rdquo; to assign rooms.
                     </td>
                   </tr>
                 ) : (
                   db.accommodations.map((a) => (
-                    <tr key={a.acc_id} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-3 font-mono text-slate-500 tabular-nums">{a.acc_id}</td>
+                    <tr key={a.acc_id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/50">
+                      <td className="px-4 py-3 font-mono text-slate-500 tabular-nums dark:text-slate-400">{a.acc_id}</td>
                       <td className="px-4 py-3">
                         <div>
-                          <span className="font-semibold text-slate-900">{getUniCode(a.uni_id)}</span>
-                          <span className="text-slate-400"> · </span>
-                          <span>{a.role}</span>
-                          <span className="text-slate-400"> · </span>
+                          <span className="font-semibold text-slate-900 dark:text-white">{getUniCode(a.uni_id)}</span>
+                          <span className="text-slate-400 dark:text-slate-500"> · </span>
+                          <span className="dark:text-slate-300">{a.role}</span>
+                          <span className="text-slate-400 dark:text-slate-500"> · </span>
                           <span
                             className={`font-semibold ${
-                              a.gender === 'Male' ? 'text-indigo-700' : 'text-rose-700'
+                              a.gender === 'Male' ? 'text-indigo-700 dark:text-indigo-300' : 'text-rose-700 dark:text-rose-300'
                             }`}
                           >
                             {a.gender} Wing
                           </span>
                         </div>
-                        <div className="mt-0.5 text-[11px] text-slate-500">
+                        <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
                           {getTeamName(a.guest_id ?? null)}
                         </div>
                       </td>
                       <td className="px-4 py-3">
-                        <div className="font-medium text-slate-900">{a.rest_building}</div>
-                        <div className="font-mono text-[11px] text-slate-500">{a.rest_room}</div>
+                        <div className="font-medium text-slate-900 dark:text-white">{a.rest_building}</div>
+                        <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">{a.rest_room}</div>
                       </td>
                       <td className="px-4 py-3">
-                        <div className="font-medium text-slate-900">{a.night_building}</div>
-                        <div className="font-mono text-[11px] text-slate-500">
+                        <div className="font-medium text-slate-900 dark:text-white">{a.night_building}</div>
+                        <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
                           {a.night_floor} · {a.night_room}
                         </div>
                       </td>
                       <td className="px-4 py-3">
-                        <div className="font-medium text-slate-900">{a.volunteer_name}</div>
-                        <div className="font-mono text-[11px] text-slate-500 tabular-nums">
+                        <div className="font-medium text-slate-900 dark:text-white">{a.volunteer_name}</div>
+                        <div className="font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
                           {a.volunteer_phone}
                         </div>
                       </td>
@@ -1702,7 +1793,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                           <button
                             type="button"
                             onClick={() => startEditAcc(a)}
-                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-slate-600 hover:bg-slate-100"
+                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
                             aria-label={`Edit accommodation ${a.acc_id}`}
                           >
                             <Pencil className="h-3.5 w-3.5" />
@@ -1719,7 +1810,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                                 successMsg: `DELETE FROM Accommodation WHERE acc_id=${a.acc_id};`,
                               })
                             }
-                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-rose-600 hover:bg-rose-50 disabled:opacity-40"
+                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-rose-600 hover:bg-rose-50 disabled:opacity-40 dark:text-rose-400 dark:hover:bg-rose-950/50"
                             aria-label={`Delete accommodation ${a.acc_id}`}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -1736,7 +1827,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           {activeTable === 'meals' && (
             <table className="w-full min-w-[600px] border-collapse text-left text-xs">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-800/70 dark:text-slate-300">
                   <th className="px-4 py-3 font-mono font-semibold">meal_id</th>
                   <th className="px-4 py-3 font-mono font-semibold">meal_type</th>
                   <th className="px-4 py-3 font-mono font-semibold">meal_time</th>
@@ -1744,20 +1835,20 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   <th className="px-4 py-3 text-right font-semibold">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {db.meals.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="px-4 py-8 text-center text-xs text-slate-500">
-                      No meal timings recorded. Click &ldquo;Add New Record&rdquo; to schedule meals.
+                    <td colSpan={5} className="px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                      No meal timings recorded. Click &ldquo;Add New Meal&rdquo; to schedule meals.
                     </td>
                   </tr>
                 ) : (
                   db.meals.map((m) => (
-                    <tr key={m.meal_id} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-3 font-mono text-slate-500 tabular-nums">{m.meal_id}</td>
-                      <td className="px-4 py-3 font-semibold text-slate-900">{m.meal_type}</td>
-                      <td className="px-4 py-3 font-mono text-teal-800 tabular-nums">{m.meal_time}</td>
-                      <td className="px-4 py-3 text-slate-700">
+                    <tr key={m.meal_id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/50">
+                      <td className="px-4 py-3 font-mono text-slate-500 tabular-nums dark:text-slate-400">{m.meal_id}</td>
+                      <td className="px-4 py-3 font-semibold text-slate-900 dark:text-white">{m.meal_type}</td>
+                      <td className="px-4 py-3 font-mono text-teal-800 tabular-nums dark:text-teal-300">{m.meal_time}</td>
+                      <td className="px-4 py-3 text-slate-700 dark:text-slate-300">
                         {m.building_name} · {m.room_or_venue}
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
@@ -1765,7 +1856,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                           <button
                             type="button"
                             onClick={() => startEditMeal(m)}
-                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-slate-600 hover:bg-slate-100"
+                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
                             aria-label={`Edit ${m.meal_type}`}
                           >
                             <Pencil className="h-3.5 w-3.5" />
@@ -1782,7 +1873,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                                 successMsg: `DELETE FROM Meals WHERE meal_id=${m.meal_id};`,
                               })
                             }
-                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-rose-600 hover:bg-rose-50 disabled:opacity-40"
+                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-rose-600 hover:bg-rose-50 disabled:opacity-40 dark:text-rose-400 dark:hover:bg-rose-950/50"
                             aria-label={`Delete ${m.meal_type}`}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -1799,7 +1890,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           {activeTable === 'events' && (
             <table className="w-full min-w-[660px] border-collapse text-left text-xs">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-800/70 dark:text-slate-300">
                   <th className="px-4 py-3 font-mono font-semibold">event_id</th>
                   <th className="px-4 py-3 font-mono font-semibold">event_type</th>
                   <th className="px-4 py-3 font-mono font-semibold">event_title</th>
@@ -1808,25 +1899,25 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   <th className="px-4 py-3 text-right font-semibold">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {db.eventsSchedule.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="px-4 py-8 text-center text-xs text-slate-500">
-                      No events scheduled. Click &ldquo;Add New Record&rdquo; to create an event.
+                    <td colSpan={6} className="px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                      No events scheduled. Click &ldquo;Add New Event&rdquo; to create an event.
                     </td>
                   </tr>
                 ) : (
                   db.eventsSchedule.map((ev) => (
-                    <tr key={ev.event_id} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-3 font-mono text-slate-500 tabular-nums">
+                    <tr key={ev.event_id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/50">
+                      <td className="px-4 py-3 font-mono text-slate-500 tabular-nums dark:text-slate-400">
                         {ev.event_id}
                       </td>
-                      <td className="px-4 py-3 font-semibold text-teal-800">{ev.event_type}</td>
-                      <td className="px-4 py-3 font-medium text-slate-900">{ev.event_title}</td>
-                      <td className="px-4 py-3 font-mono text-slate-700 tabular-nums">
+                      <td className="px-4 py-3 font-semibold text-teal-800 dark:text-teal-300">{ev.event_type}</td>
+                      <td className="px-4 py-3 font-medium text-slate-900 dark:text-white">{ev.event_title}</td>
+                      <td className="px-4 py-3 font-mono text-slate-700 tabular-nums dark:text-slate-300">
                         {ev.start_time}
                       </td>
-                      <td className="px-4 py-3 text-slate-700">
+                      <td className="px-4 py-3 text-slate-700 dark:text-slate-300">
                         {ev.building_name} · {ev.room_no}
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
@@ -1834,7 +1925,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                           <button
                             type="button"
                             onClick={() => startEditEvent(ev)}
-                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-slate-600 hover:bg-slate-100"
+                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
                             aria-label={`Edit ${ev.event_title}`}
                           >
                             <Pencil className="h-3.5 w-3.5" />
@@ -1851,7 +1942,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                                 successMsg: `DELETE FROM Events_Schedule WHERE event_id=${ev.event_id};`,
                               })
                             }
-                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-rose-600 hover:bg-rose-50 disabled:opacity-40"
+                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md text-rose-600 hover:bg-rose-50 disabled:opacity-40 dark:text-rose-400 dark:hover:bg-rose-950/50"
                             aria-label={`Delete ${ev.event_title}`}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -1864,12 +1955,161 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               </tbody>
             </table>
           )}
+
+          {activeTable === 'verified_guests' && (
+            <div>
+              {/* Search / Filter Bar */}
+              <div className="flex flex-col gap-3 border-b border-slate-200 bg-slate-50/70 px-4 py-3 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800 dark:bg-slate-800/40">
+                <div className="relative w-full sm:max-w-sm">
+                  <Search
+                    className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="text"
+                    value={verifiedGuestQuery}
+                    onChange={(e) => setVerifiedGuestQuery(e.target.value)}
+                    placeholder="Filter by guest name, email, or university..."
+                    aria-label="Filter verified guests"
+                    className="block min-h-[38px] w-full rounded-lg border border-slate-300 bg-white py-1.5 pr-9 pl-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500"
+                  />
+                  {verifiedGuestQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setVerifiedGuestQuery('')}
+                      aria-label="Clear verified guest filter"
+                      className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+                <p className="text-[11px] font-medium text-slate-500 tabular-nums dark:text-slate-400">
+                  Showing {filteredVerifiedGuests.length} of {verifiedGuests.length} verified guest
+                  {verifiedGuests.length === 1 ? '' : 's'}
+                </p>
+              </div>
+
+              <table className="w-full min-w-[780px] border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-800/70 dark:text-slate-300">
+                    <th className="px-4 py-3 font-semibold">Guest Name</th>
+                    <th className="px-4 py-3 font-semibold">Personal Email</th>
+                    <th className="px-4 py-3 font-semibold">University</th>
+                    <th className="px-4 py-3 font-semibold">Gender</th>
+                    <th className="px-4 py-3 font-semibold">Verified / Login Time</th>
+                    <th className="px-4 py-3 text-right font-semibold">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {filteredVerifiedGuests.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                        {verifiedGuests.length === 0
+                          ? 'No verified guest logins recorded yet.'
+                          : 'No verified guests match your filter.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredVerifiedGuests.map(({ rtdbKey, record }) => {
+                      const matchedUni = db.universities.find((u) => u.uni_id === record.uni_id);
+                      const displayShortCode =
+                        record.short_code || matchedUni?.short_code || `ID:${record.uni_id}`;
+                      const displayUniName =
+                        record.uni_name || matchedUni?.uni_name || 'Unknown University';
+                      const timestamp = record.lastVerifiedAt || record.lockedAt;
+
+                      return (
+                        <tr
+                          key={rtdbKey}
+                          className="hover:bg-slate-50/70 dark:hover:bg-slate-800/50"
+                        >
+                          <td className="px-4 py-3 font-semibold text-slate-900 dark:text-white">
+                            {record.name?.trim() || '—'}
+                          </td>
+                          <td className="px-4 py-3 font-mono text-slate-700 dark:text-slate-300">
+                            {record.email}
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="inline-flex items-center rounded-md bg-teal-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-teal-800 dark:bg-teal-950/60 dark:text-teal-300">
+                                {displayShortCode}
+                              </span>
+                              <span className="font-medium text-slate-800 dark:text-slate-200">
+                                {displayUniName}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3">
+                            {record.gender ? (
+                              <span
+                                className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                                  record.gender === 'Male'
+                                    ? 'bg-indigo-50 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300'
+                                    : 'bg-rose-50 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                                }`}
+                              >
+                                {record.gender}
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:bg-amber-950/50 dark:text-amber-300">
+                                OTP Verified
+                              </span>
+                            )}
+                          </td>
+                          <td
+                            title={timestamp || undefined}
+                            className="px-4 py-3 font-mono text-[11px] text-slate-600 tabular-nums dark:text-slate-300"
+                          >
+                            {formatVerifiedDateTime(timestamp)}
+                          </td>
+                          <td className="px-4 py-3 text-right whitespace-nowrap">
+                            {deleteVerifiedGuest && (
+                              <button
+                                type="button"
+                                disabled={deletingKey === `verified-${rtdbKey}`}
+                                onClick={() =>
+                                  setPendingRowDelete({
+                                    rowKey: `verified-${rtdbKey}`,
+                                    recordSummary: `${record.name ? `${record.name} · ` : ''}${record.email} (${displayShortCode})`,
+                                    requiredPhrase: 'I want to unlock this guest',
+                                    extraWarning:
+                                      'Resetting this locked email will delete the record from verified_guests so the guest can re-register and choose a university/gender again.',
+                                    action: () => deleteVerifiedGuest(rtdbKey, record.email),
+                                    successMsg: `Unlocked and reset verified guest record for ${record.email}.`,
+                                  })
+                                }
+                                title="Unlock / reset this guest's locked email"
+                                aria-label={`Unlock and delete verified guest ${record.email}`}
+                                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-semibold text-rose-700 transition-colors hover:bg-rose-100 disabled:opacity-40 dark:border-rose-500/30 dark:bg-rose-950/40 dark:text-rose-300 dark:hover:bg-rose-950/70"
+                              >
+                                <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Unlock</span>
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* University Delete Confirmation Modal */}
+      {/* University Deletion Restricted Warning Modal (ON DELETE RESTRICT) */}
+      <UniversityDeleteRestrictedModal
+        university={restrictedUniDelete?.uni ?? null}
+        linkedTeamsCount={restrictedUniDelete?.teamCount ?? 0}
+        linkedAccommodationsCount={restrictedUniDelete?.accCount ?? 0}
+        onClose={() => setRestrictedUniDelete(null)}
+      />
+
+      {/* University Delete Confirmation Modal (only when 0 linked teams and 0 linked accommodations) */}
       <TypedDeleteConfirmModal
-        isOpen={pendingUniDelete !== null}
+        isOpen={pendingUniDelete !== null && restrictedUniDelete === null}
         title="Are you sure you want to delete this?"
         requiredPhrase="I want to delete my university"
         isDeleting={
@@ -1878,33 +2118,16 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         onCancel={() => !deletingKey && setPendingUniDelete(null)}
         onConfirm={handleConfirmUniversityDelete}
         description={
-          pendingUniDelete &&
-          (pendingUniDelete.teamCount > 0 || pendingUniDelete.accCount > 0 ? (
-            <>
-              <strong className="text-slate-900">
-                {pendingUniDelete.uni.uni_name} ({pendingUniDelete.uni.short_code})
-              </strong>{' '}
-              currently has{' '}
-              <strong className="text-rose-700">
-                {pendingUniDelete.teamCount} linked team(s)
-              </strong>{' '}
-              and{' '}
-              <strong className="text-rose-700">
-                {pendingUniDelete.accCount} accommodation record(s)
-              </strong>
-              . Deleting this university will also delete all related teams, accommodation, meals,
-              and events associated with that university from Firebase Realtime Database.
-            </>
-          ) : (
+          pendingUniDelete && (
             <>
               Deleting{' '}
-              <strong className="text-slate-900">
+              <strong className="text-slate-900 dark:text-white">
                 {pendingUniDelete.uni.uni_name} ({pendingUniDelete.uni.short_code})
               </strong>{' '}
-              will also delete all related teams, accommodation, meals, and events associated with
-              that university from Firebase Realtime Database.
+              will permanently remove this unlinked university record from Firebase Realtime Database
+              (0 linked teams, 0 linked accommodations).
             </>
-          ))
+          )
         }
       />
 
@@ -1922,9 +2145,9 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           pendingRowDelete && (
             <>
               Selected record:{' '}
-              <strong className="text-slate-900">{pendingRowDelete.recordSummary}</strong>.
+              <strong className="text-slate-900 dark:text-white">{pendingRowDelete.recordSummary}</strong>.
               {pendingRowDelete.extraWarning ? (
-                <span className="mt-1 block text-rose-700">{pendingRowDelete.extraWarning}</span>
+                <span className="mt-1 block text-rose-700 dark:text-rose-400">{pendingRowDelete.extraWarning}</span>
               ) : (
                 ' This action cannot be undone.'
               )}
@@ -1933,26 +2156,26 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         }
       />
 
-      {/* Clear All Event Data Confirmation Modal */}
-      <TypedDeleteConfirmModal
-        isOpen={showClearAllModal}
-        title="Are you sure you want to delete all event data?"
-        requiredPhrase="I want to delete my universities, teams, accommodation, meals, and events"
-        isDeleting={isClearingAll}
-        onCancel={() => !isClearingAll && closeClearAllModal()}
-        onConfirm={handleConfirmClearAll}
-        description={
-          <>
-            This will remove all records from{' '}
-            <span className="font-mono font-semibold text-slate-800">Universities</span>,{' '}
-            <span className="font-mono font-semibold text-slate-800">Guests_Teams</span>,{' '}
-            <span className="font-mono font-semibold text-slate-800">Accommodation</span>,{' '}
-            <span className="font-mono font-semibold text-slate-800">Meals</span>, and{' '}
-            <span className="font-mono font-semibold text-slate-800">Events_Schedule</span> in
-            Firebase Realtime Database so you can start a new event cleanly.
-          </>
-        }
-      />
+      {feedback?.type === 'err' && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="fixed right-4 bottom-4 left-4 z-50 mx-auto flex max-w-md items-start justify-between gap-3 rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-950 shadow-lg sm:left-auto dark:border-rose-500/40 dark:bg-rose-950 dark:text-rose-100"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700 dark:text-rose-400" aria-hidden="true" />
+            <span className="leading-relaxed">{feedback.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            aria-label="Dismiss error alert"
+            className="rounded p-1 text-rose-700 transition-colors hover:bg-rose-100 dark:text-rose-300 dark:hover:bg-rose-900/60"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
     </div>
   );
 };

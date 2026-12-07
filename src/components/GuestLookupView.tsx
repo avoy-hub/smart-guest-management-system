@@ -6,10 +6,13 @@ import {
   Building2,
   CalendarClock,
   Compass,
+  Eye,
+  EyeOff,
   GraduationCap,
   Lock,
   MapPin,
   Phone,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   UserCheck,
@@ -21,6 +24,7 @@ import {
   DatabaseState,
   GuestLookupResult,
   GuestRole,
+  University,
 } from '../db/types';
 import {
   generateCampusIllustrationDataUrl,
@@ -37,6 +41,11 @@ interface GuestLookupViewProps {
     gender: AccommodationGender,
     allowedUniId?: number
   ) => GuestLookupResult | null;
+  onAdminSwitchPreview?: (params: {
+    university: University;
+    gender: AccommodationGender;
+    passcode: string;
+  }) => Promise<{ ok: true } | { ok: false; error: string }>;
 }
 
 export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
@@ -44,14 +53,11 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
   isLoading = false,
   portalSession,
   lookupGuestDashboard,
+  onAdminSwitchPreview,
 }) => {
   const lockedUniId = portalSession.lockedUniId ?? portalSession.uniId;
-  const isAutoLoginSession =
-    Boolean(portalSession.isAutoLogin) || !portalSession.lockedGender;
-  const [autoLoginGender, setAutoLoginGender] = useState<AccommodationGender>('Male');
-  const activeGender: AccommodationGender = isAutoLoginSession
-    ? autoLoginGender
-    : (portalSession.lockedGender as AccommodationGender);
+  const isAdminPreviewSession = Boolean(portalSession.isAdminPreview);
+  const activeGender: AccommodationGender = portalSession.lockedGender;
 
   const [selectedGuestId, setSelectedGuestId] = useState<number | ''>('');
   const [selectedRole, setSelectedRole] = useState<GuestRole>(portalSession.role ?? 'Student');
@@ -60,12 +66,31 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
   const [heroImageFailed, setHeroImageFailed] = useState(false);
   const [cardImageFailed, setCardImageFailed] = useState(false);
 
-  // Reset team selection whenever a new user session logs in
+  // Admin Preview Mode: switch University or Gender with passcode verification
+  const [isSwitcherOpen, setIsSwitcherOpen] = useState(false);
+  const [switchUniId, setSwitchUniId] = useState<number>(lockedUniId);
+  const [switchGender, setSwitchGender] = useState<AccommodationGender>(activeGender);
+  const [switchPasscode, setSwitchPasscode] = useState('');
+  const [showSwitchPasscode, setShowSwitchPasscode] = useState(false);
+  const [switchError, setSwitchError] = useState('');
+  const [isSwitchingPreview, setIsSwitchingPreview] = useState(false);
+
+  // Reset team selection whenever a new user session logs in or switches preview target
   useEffect(() => {
     setSelectedGuestId('');
     setActiveResult(null);
     setLookupError('');
-  }, [lockedUniId, portalSession.lockedGender, isAutoLoginSession, portalSession.loggedInAt]);
+    setSwitchUniId(lockedUniId);
+    setSwitchGender(activeGender);
+    setSwitchPasscode('');
+    setSwitchError('');
+    setShowSwitchPasscode(false);
+  }, [
+    lockedUniId,
+    activeGender,
+    portalSession.lockedGender,
+    portalSession.loggedInAt,
+  ]);
 
   const loggedInUni = useMemo(
     () => db.universities.find((u) => u.uni_id === lockedUniId) ?? null,
@@ -171,17 +196,33 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
     }
   };
 
-  const handleSwitchGender = (nextGender: AccommodationGender) => {
-    if (!isAutoLoginSession) return;
-    setAutoLoginGender(nextGender);
-    if (activeResult) {
-      const res = lookupGuestDashboard(
-        activeResult.guest.guest_id,
-        activeResult.selectedRole,
-        nextGender,
-        lockedUniId
-      );
-      setActiveResult(res);
+  const handleAdminPreviewSwitchSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdminPreviewSession || !onAdminSwitchPreview || isSwitchingPreview) return;
+
+    const targetUni = db.universities.find((u) => u.uni_id === switchUniId);
+    if (!targetUni) {
+      setSwitchError('Please select a valid university to preview.');
+      return;
+    }
+
+    setSwitchError('');
+    setIsSwitchingPreview(true);
+    try {
+      const res = await onAdminSwitchPreview({
+        university: targetUni,
+        gender: switchGender,
+        passcode: switchPasscode,
+      });
+      if (!res.ok) {
+        setSwitchError(res.error);
+        return;
+      }
+      setIsSwitcherOpen(false);
+      setSwitchPasscode('');
+      setShowSwitchPasscode(false);
+    } finally {
+      setIsSwitchingPreview(false);
     }
   };
 
@@ -242,11 +283,22 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                   {bannerUniCode}
                 </span>
               )}
-              {isAutoLoginSession ? (
-                <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-300/40 bg-emerald-950/60 px-2.5 py-1 text-xs font-semibold text-emerald-100 backdrop-blur-xs">
-                  <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>All Wings (Male &amp; Female)</span>
-                </span>
+              {isAdminPreviewSession ? (
+                <>
+                  <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-300/45 bg-emerald-900/75 px-2.5 py-1 text-xs font-semibold text-emerald-100 backdrop-blur-xs">
+                    <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-300" aria-hidden="true" />
+                    <span>Admin Preview Mode</span>
+                  </span>
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-semibold backdrop-blur-xs ${
+                      activeGender === 'Male'
+                        ? 'border-indigo-300/40 bg-indigo-950/65 text-indigo-100'
+                        : 'border-rose-300/40 bg-rose-950/65 text-rose-100'
+                    }`}
+                  >
+                    <span>{activeGender} Wing</span>
+                  </span>
+                </>
               ) : (
                 <span
                   className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-semibold backdrop-blur-xs ${
@@ -264,9 +316,7 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
               {bannerUniName}
             </h1>
             <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-100 drop-shadow-xs sm:text-base">
-              {isAutoLoginSession
-                ? 'Find Your Stay & Event Guide — Choose your team, role, and gender below to check Male or Female room details, campus directions, and today’s schedule.'
-                : `Find Your Stay & Event Guide — Choose your team and role below to check your ${activeGender.toLowerCase()} room details, campus directions, and today’s schedule.`}
+              {`Find Your Stay & Event Guide — Choose your team and role below to check your ${activeGender.toLowerCase()} room details, campus directions, and today’s schedule.`}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3 text-xs font-medium text-white tabular-nums shrink-0">
@@ -282,12 +332,12 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
         {/* Left Column: Guest Selection Card */}
         <section
           aria-label="Your Details"
-          className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6 lg:col-span-4"
+          className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs transition-colors sm:p-6 lg:col-span-4 dark:border-slate-800 dark:bg-slate-900"
         >
-          <h2 className="font-display text-lg font-bold text-slate-900">
+          <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
             Your Details
           </h2>
-          <p className="mt-0.5 text-xs text-slate-500">
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
             Select your info below
           </p>
 
@@ -297,11 +347,11 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
               <div className="flex items-center justify-between">
                 <label
                   htmlFor="lookup-team"
-                  className="block text-xs font-semibold text-slate-700"
+                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
                 >
                   Team Name
                 </label>
-                <span className="text-xs text-slate-500 tabular-nums">
+                <span className="text-xs text-slate-500 tabular-nums dark:text-slate-400">
                   {matchingTeams.length} teams
                 </span>
               </div>
@@ -310,7 +360,7 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                 value={selectedGuestId}
                 onChange={(e) => handleTeamChange(e.target.value)}
                 disabled={matchingTeams.length === 0}
-                className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 disabled:bg-slate-50 disabled:text-slate-400 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:disabled:bg-slate-800/60 dark:disabled:text-slate-500"
               >
                 <option value="">
                   {isLoading
@@ -329,8 +379,8 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
 
             {/* 3. Role Segmented Control (Student vs Teacher / Coach) */}
             <div>
-              <span className="block text-xs font-semibold text-slate-700">Role</span>
-              <div className="mt-1.5 grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1">
+              <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">Role</span>
+              <div className="mt-1.5 grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
                 {(['Student', 'Teacher'] as GuestRole[]).map((role) => {
                   const active = selectedRole === role;
                   return (
@@ -341,7 +391,7 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                       className={`min-h-[40px] rounded-md px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                         active
                           ? 'bg-[#2563EB] text-white shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
                       }`}
                     >
                       {role === 'Teacher' ? 'Teacher / Coach' : 'Student'}
@@ -351,54 +401,71 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
               </div>
             </div>
 
-            {/* 3. Gender Selection (Auto Login) OR Read-Only Passcode-Locked Badges (Regular Guest) */}
-            {isAutoLoginSession ? (
+            {/* 3. Admin Preview Status OR Read-Only Passcode-Locked Badges */}
+            {isAdminPreviewSession ? (
               <div>
-                <span className="block text-xs font-semibold text-slate-700">Gender</span>
-                <div className="mt-1.5 grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1">
-                  {(['Male', 'Female'] as AccommodationGender[]).map((gender) => {
-                    const active = activeGender === gender;
-                    return (
-                      <button
-                        key={gender}
-                        type="button"
-                        onClick={() => handleSwitchGender(gender)}
-                        className={`min-h-[40px] rounded-md px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                          active
-                            ? gender === 'Male'
-                              ? 'bg-[#2563EB] text-white shadow-xs'
-                              : 'bg-rose-600 text-white shadow-xs'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        {gender}
-                      </button>
-                    );
-                  })}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                    <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>Admin Preview Mode</span>
+                  </span>
+                  {onAdminSwitchPreview && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSwitchUniId(lockedUniId);
+                        setSwitchGender(activeGender);
+                        setSwitchPasscode('');
+                        setSwitchError('');
+                        setIsSwitcherOpen((prev) => !prev);
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-semibold text-[#059669] hover:underline dark:text-emerald-400"
+                    >
+                      <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                      <span>{isSwitcherOpen ? 'Close Switcher' : 'Switch University / Gender'}</span>
+                    </button>
+                  )}
                 </div>
-              </div>
-            ) : (
-              <div>
-                <span className="block text-xs font-semibold text-slate-700">
-                  Locked Passcode Access
-                </span>
-                <div className="mt-1.5 flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
-                  <span className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-bold text-[#0B136B]">
-                    <Lock className="h-3 w-3 shrink-0 text-[#2563EB]" aria-hidden="true" />
+                <div className="mt-1.5 flex flex-wrap items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2.5 dark:border-emerald-500/30 dark:bg-emerald-950/35">
+                  <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-200 bg-white px-2.5 py-1 text-xs font-bold text-[#064e3b] dark:border-emerald-500/30 dark:bg-slate-900 dark:text-emerald-200">
                     <span>{bannerUniCode || bannerUniName}</span>
                   </span>
                   <span
                     className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-bold ${
                       activeGender === 'Male'
-                        ? 'border-indigo-200 bg-indigo-100 text-indigo-800'
-                        : 'border-rose-200 bg-rose-100 text-rose-800'
+                        ? 'border-indigo-200 bg-indigo-100 text-indigo-800 dark:border-indigo-500/30 dark:bg-indigo-950/60 dark:text-indigo-200'
+                        : 'border-rose-200 bg-rose-100 text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/60 dark:text-rose-200'
+                    }`}
+                  >
+                    <span>{activeGender} Wing</span>
+                  </span>
+                </div>
+                <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  Authorized admins can switch universities or wings using passcode verification without locking their email.
+                </p>
+              </div>
+            ) : (
+              <div>
+                <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Locked Passcode Access
+                </span>
+                <div className="mt-1.5 flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 dark:border-slate-700 dark:bg-slate-800/70">
+                  <span className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-bold text-[#0B136B] dark:border-blue-500/30 dark:bg-blue-950/60 dark:text-blue-200">
+                    <Lock className="h-3 w-3 shrink-0 text-[#2563EB] dark:text-blue-400" aria-hidden="true" />
+                    <span>{bannerUniCode || bannerUniName}</span>
+                  </span>
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-bold ${
+                      activeGender === 'Male'
+                        ? 'border-indigo-200 bg-indigo-100 text-indigo-800 dark:border-indigo-500/30 dark:bg-indigo-950/60 dark:text-indigo-200'
+                        : 'border-rose-200 bg-rose-100 text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/60 dark:text-rose-200'
                     }`}
                   >
                     <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span>{activeGender} Only</span>
                   </span>
                 </div>
-                <p className="mt-1.5 text-[11px] text-slate-500">
+                <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
                   Automatically locked by your verified university passcode.
                 </p>
               </div>
@@ -407,9 +474,9 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
             {lookupError && (
               <div
                 role="alert"
-                className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs font-medium text-amber-900"
+                className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs font-medium text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/40 dark:text-amber-200"
               >
-                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden="true" />
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
                 <span>{lookupError}</span>
               </div>
             )}
@@ -422,13 +489,150 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
               <ArrowRight className="h-4 w-4" aria-hidden="true" />
             </button>
           </form>
+
+          {/* Inline Admin Preview Switcher (University & Gender with Passcode Verification) */}
+          {isAdminPreviewSession && isSwitcherOpen && onAdminSwitchPreview && (
+            <form
+              onSubmit={(e) => void handleAdminPreviewSwitchSubmit(e)}
+              noValidate
+              className="mt-4 space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 dark:border-emerald-500/30 dark:bg-emerald-950/30"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-bold text-emerald-950 dark:text-emerald-200">
+                  Switch Preview Target
+                </h3>
+                <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200">
+                  Admin Access
+                </span>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="admin-switch-uni"
+                  className="block text-[11px] font-bold text-slate-800 dark:text-slate-200"
+                >
+                  University
+                </label>
+                <select
+                  id="admin-switch-uni"
+                  value={switchUniId}
+                  onChange={(e) => {
+                    setSwitchUniId(Number(e.target.value));
+                    if (switchError) setSwitchError('');
+                  }}
+                  className="mt-1 block min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-[#059669] focus:outline-none focus:ring-2 focus:ring-emerald-600/20 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                >
+                  {db.universities.map((u) => (
+                    <option key={u.uni_id} value={u.uni_id}>
+                      {u.short_code ? `${u.short_code} — ${u.uni_name}` : u.uni_name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <span className="block text-[11px] font-bold text-slate-800 dark:text-slate-200">
+                  Gender Wing
+                </span>
+                <div className="mt-1 grid grid-cols-2 gap-1.5">
+                  {(['Male', 'Female'] as AccommodationGender[]).map((g) => {
+                    const active = switchGender === g;
+                    return (
+                      <button
+                        key={g}
+                        type="button"
+                        onClick={() => {
+                          setSwitchGender(g);
+                          if (switchError) setSwitchError('');
+                        }}
+                        className={`min-h-[36px] cursor-pointer rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                          active
+                            ? 'border-[#059669] bg-[#059669] text-white shadow-xs'
+                            : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+                        }`}
+                      >
+                        {g}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="admin-switch-passcode"
+                  className="block text-[11px] font-bold text-slate-800 dark:text-slate-200"
+                >
+                  {switchGender} University Passcode
+                </label>
+                <div className="relative mt-1">
+                  <input
+                    id="admin-switch-passcode"
+                    type={showSwitchPasscode ? 'text' : 'password'}
+                    autoComplete="off"
+                    value={switchPasscode}
+                    onChange={(e) => {
+                      setSwitchPasscode(e.target.value);
+                      if (switchError) setSwitchError('');
+                    }}
+                    placeholder={`Enter ${switchGender} passcode`}
+                    className="block min-h-[38px] w-full rounded-lg border border-slate-300 bg-white py-1.5 pl-3 pr-9 font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-[#059669] focus:outline-none focus:ring-2 focus:ring-emerald-600/20 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowSwitchPasscode((prev) => !prev)}
+                    aria-label={showSwitchPasscode ? 'Hide passcode' : 'Show passcode'}
+                    className="absolute inset-y-0 right-0 flex w-9 cursor-pointer items-center justify-center rounded-r-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  >
+                    {showSwitchPasscode ? (
+                      <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {switchError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] font-medium text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/40 dark:text-rose-200"
+                >
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" aria-hidden="true" />
+                  <span>{switchError}</span>
+                </div>
+              )}
+
+              <div className="flex items-center gap-2 pt-0.5">
+                <button
+                  type="submit"
+                  disabled={isSwitchingPreview}
+                  className="inline-flex min-h-[36px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[#059669] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#047857] disabled:opacity-50"
+                >
+                  {isSwitchingPreview ? 'Verifying...' : 'Verify & Switch'}
+                </button>
+                <button
+                  type="button"
+                  disabled={isSwitchingPreview}
+                  onClick={() => {
+                    setIsSwitcherOpen(false);
+                    setSwitchPasscode('');
+                    setSwitchError('');
+                  }}
+                  className="inline-flex min-h-[36px] cursor-pointer items-center rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
         </section>
 
         {/* Right Column: Campus Welcome Banner OR Live Guest Dashboard */}
         <section aria-label="Guest Dashboard" className="lg:col-span-8">
           {!activeResult ? (
-            <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
-              <div className="relative h-64 w-full bg-slate-100 sm:h-80">
+            <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs transition-colors dark:border-slate-800 dark:bg-slate-900">
+              <div className="relative h-64 w-full bg-slate-100 sm:h-80 dark:bg-slate-800">
                 <img
                   src={activeCardImageUrl}
                   alt={`${cardUniName} campus`}
@@ -454,44 +658,38 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 divide-y divide-slate-200 sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+              <div className="grid grid-cols-1 divide-y divide-slate-200 sm:grid-cols-3 sm:divide-x sm:divide-y-0 dark:divide-slate-800">
                 <div className="p-5">
-                  <div className="flex items-center gap-2 text-xs font-bold text-indigo-700">
-                    <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-100 text-indigo-700">
+                  <div className="flex items-center gap-2 text-xs font-bold text-indigo-700 dark:text-indigo-300">
+                    <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-100 text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-300">
                       <ShieldCheck className="h-4 w-4" aria-hidden="true" />
                     </span>
-                    <span>
-                      {isAutoLoginSession
-                        ? 'Separate Male & Female Wings'
-                        : `${activeGender} Wing Housing`}
-                    </span>
+                    <span>{activeGender} Wing Housing</span>
                   </div>
-                  <p className="mt-2 text-xs leading-relaxed text-slate-600">
-                    {isAutoLoginSession
-                      ? 'Fresh-up lounges and overnight halls are arranged in dedicated Male and Female buildings for every guest.'
-                      : `Your passcode locks room visibility strictly to ${activeGender} Wing fresh-up lounges and overnight halls.`}
+                  <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                    {`Your passcode locks room visibility strictly to ${activeGender} Wing fresh-up lounges and overnight halls.`}
                   </p>
                 </div>
                 <div className="p-5">
-                  <div className="flex items-center gap-2 text-xs font-bold text-blue-700">
-                    <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-blue-100 text-[#2563EB]">
+                  <div className="flex items-center gap-2 text-xs font-bold text-blue-700 dark:text-blue-300">
+                    <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-blue-100 text-[#2563EB] dark:bg-blue-950/70 dark:text-blue-300">
                       <UserCheck className="h-4 w-4" aria-hidden="true" />
                     </span>
                     <span>Student &amp; Faculty Rooms</span>
                   </div>
-                  <p className="mt-2 text-xs leading-relaxed text-slate-600">
+                  <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
                     Students stay in campus residential halls while teachers and coaches are hosted
                     in the Faculty Guest House.
                   </p>
                 </div>
                 <div className="p-5">
-                  <div className="flex items-center gap-2 text-xs font-bold text-amber-700">
-                    <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-amber-100 text-[#D97706]">
+                  <div className="flex items-center gap-2 text-xs font-bold text-amber-700 dark:text-amber-300">
+                    <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-amber-100 text-[#D97706] dark:bg-amber-950/70 dark:text-amber-300">
                       <Utensils className="h-4 w-4" aria-hidden="true" />
                     </span>
                     <span>Meals &amp; Event Venues</span>
                   </div>
-                  <p className="mt-2 text-xs leading-relaxed text-slate-600">
+                  <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
                     All meals, contest labs, and auditorium ceremonies take place at shared central
                     campus venues.
                   </p>
@@ -501,35 +699,35 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
           ) : (
             <div className="space-y-6">
               {/* Guest Identity Card */}
-              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs transition-colors sm:p-6 dark:border-slate-800 dark:bg-slate-900">
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
                   <div>
-                    <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-600">
-                      <span className="rounded-md bg-blue-100 px-2 py-0.5 font-bold text-[#2563EB]">
+                    <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-300">
+                      <span className="rounded-md bg-blue-100 px-2 py-0.5 font-bold text-[#2563EB] dark:bg-blue-950/60 dark:text-blue-300">
                         {activeResult.university.short_code}
                       </span>
                       <span>{activeResult.university.uni_name}</span>
                     </div>
-                    <h2 className="font-display mt-2 text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
+                    <h2 className="font-display mt-2 text-xl font-bold tracking-tight text-slate-900 sm:text-2xl dark:text-white">
                       {activeResult.guest.team_name}
                     </h2>
                     <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs tabular-nums">
-                      <span className="rounded-md bg-slate-100 px-2.5 py-1 font-semibold text-slate-700">
+                      <span className="rounded-md bg-slate-100 px-2.5 py-1 font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
                         {activeResult.selectedRole === 'Teacher' ? 'Teacher / Coach' : 'Student'}
                       </span>
                       <span
                         className={`rounded-md px-2.5 py-1 font-semibold ${
                           activeResult.selectedGender === 'Male'
-                            ? 'bg-indigo-100 text-indigo-800'
-                            : 'bg-rose-100 text-rose-800'
+                            ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200'
+                            : 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-200'
                         }`}
                       >
                         {activeResult.selectedGender} Wing
                       </span>
-                      <span className="rounded-md bg-teal-50 px-2.5 py-1 font-medium text-teal-800">
+                      <span className="rounded-md bg-teal-50 px-2.5 py-1 font-medium text-teal-800 dark:bg-teal-950/60 dark:text-teal-200">
                         Coach: {activeResult.guest.coach_name}
                       </span>
-                      <span className="font-mono text-slate-600">
+                      <span className="font-mono text-slate-600 dark:text-slate-300">
                         {activeResult.guest.contact_no}
                       </span>
                     </div>
@@ -537,7 +735,7 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setActiveResult(null)}
-                    className="min-h-[40px] self-start rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+                    className="min-h-[40px] self-start rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                   >
                     Change Team
                   </button>
@@ -548,24 +746,24 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
               {verifiedAccommodation ? (
                 <div className="space-y-4">
                   {/* Header + Role Switcher (Strict Same-Gender Only) */}
-                  <div className="flex flex-col gap-3 rounded-2xl border border-indigo-200 bg-white p-4 shadow-xs sm:flex-row sm:items-center sm:justify-between sm:px-6">
+                  <div className="flex flex-col gap-3 rounded-2xl border border-indigo-200 bg-white p-4 shadow-xs transition-colors sm:flex-row sm:items-center sm:justify-between sm:px-6 dark:border-indigo-500/30 dark:bg-slate-900">
                     <div className="flex items-center gap-3">
                       <span
                         className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
                           activeResult.selectedGender === 'Male'
-                            ? 'bg-indigo-100 text-indigo-700'
-                            : 'bg-rose-100 text-rose-700'
+                            ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-300'
+                            : 'bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300'
                         }`}
                       >
                         <ShieldCheck className="h-5 w-5" aria-hidden="true" />
                       </span>
                       <div>
-                        <h3 className="font-display text-sm font-bold text-slate-900">
+                        <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
                           {activeResult.selectedGender}{' '}
                           {activeResult.selectedRole === 'Teacher' ? 'Teacher / Coach' : 'Student'}{' '}
                           Rooms
                         </h3>
-                        <p className="text-xs text-slate-600">
+                        <p className="text-xs text-slate-600 dark:text-slate-300">
                           {activeResult.university.short_code} · {activeResult.selectedRole} ·{' '}
                           {activeResult.selectedGender} Wing
                         </p>
@@ -576,7 +774,7 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                       <div
                         role="group"
                         aria-label="Switch Role"
-                        className="flex items-center gap-1 rounded-lg bg-slate-100 p-1"
+                        className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800"
                       >
                         {(['Student', 'Teacher'] as GuestRole[]).map((r) => {
                           const active = activeResult.selectedRole === r;
@@ -588,7 +786,7 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                               className={`min-h-[34px] rounded-md px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
                                 active
                                   ? 'bg-[#2563EB] text-white shadow-xs'
-                                  : 'text-slate-600 hover:text-slate-900'
+                                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
                               }`}
                             >
                               {r === 'Teacher' ? 'Teacher' : 'Student'}
@@ -596,83 +794,55 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                           );
                         })}
                       </div>
-
-                      {isAutoLoginSession && (
-                        <div
-                          role="group"
-                          aria-label="Switch Gender Room"
-                          className="flex items-center gap-1 rounded-lg bg-slate-100 p-1"
-                        >
-                          {(['Male', 'Female'] as AccommodationGender[]).map((g) => {
-                            const active = activeResult.selectedGender === g;
-                            return (
-                              <button
-                                key={g}
-                                type="button"
-                                onClick={() => handleSwitchGender(g)}
-                                className={`min-h-[34px] rounded-md px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
-                                  active
-                                    ? g === 'Male'
-                                      ? 'bg-[#2563EB] text-white shadow-xs'
-                                      : 'bg-rose-600 text-white shadow-xs'
-                                    : 'text-slate-600 hover:text-slate-900'
-                                }`}
-                              >
-                                {g} Room
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
                     </div>
                   </div>
 
                   {/* Two Soft Indigo/Blue Tinted Room Cards */}
                   <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                     {/* Journey Fresh-Up Card */}
-                    <div className="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-5 sm:p-6">
+                    <div className="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-5 sm:p-6 dark:border-indigo-500/30 dark:bg-indigo-950/35">
                       <div className="flex items-center gap-2.5">
                         <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-white">
                           <Sparkles className="h-4 w-4" aria-hidden="true" />
                         </span>
-                        <span className="text-xs font-bold text-indigo-900">
+                        <span className="text-xs font-bold text-indigo-900 dark:text-indigo-200">
                           Journey Fresh-Up &amp; Rest
                         </span>
                       </div>
-                      <p className="mt-3 text-base font-bold text-slate-900">
+                      <p className="mt-3 text-base font-bold text-slate-900 dark:text-white">
                         {verifiedAccommodation.rest_building}
                       </p>
-                      <div className="mt-4 flex items-center justify-between border-t border-indigo-200/80 pt-3">
-                        <span className="text-xs font-medium text-indigo-900/80">
+                      <div className="mt-4 flex items-center justify-between border-t border-indigo-200/80 pt-3 dark:border-indigo-500/25">
+                        <span className="text-xs font-medium text-indigo-900/80 dark:text-indigo-200/80">
                           Room Number
                         </span>
-                        <span className="rounded-md bg-white px-2.5 py-1 font-mono text-sm font-bold text-indigo-700 shadow-2xs tabular-nums">
+                        <span className="rounded-md bg-white px-2.5 py-1 font-mono text-sm font-bold text-indigo-700 shadow-2xs tabular-nums dark:bg-slate-900 dark:text-indigo-300">
                           {verifiedAccommodation.rest_room}
                         </span>
                       </div>
                     </div>
 
                     {/* Night Stay Card */}
-                    <div className="rounded-2xl border border-blue-200 bg-blue-50/75 p-5 sm:p-6">
+                    <div className="rounded-2xl border border-blue-200 bg-blue-50/75 p-5 sm:p-6 dark:border-blue-500/30 dark:bg-blue-950/35">
                       <div className="flex items-center gap-2.5">
                         <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#2563EB] text-white">
                           <BedDouble className="h-4 w-4" aria-hidden="true" />
                         </span>
-                        <span className="text-xs font-bold text-blue-950">
+                        <span className="text-xs font-bold text-blue-950 dark:text-blue-200">
                           Overnight Stay Room
                         </span>
                       </div>
-                      <p className="mt-3 text-base font-bold text-slate-900">
+                      <p className="mt-3 text-base font-bold text-slate-900 dark:text-white">
                         {verifiedAccommodation.night_building}
                       </p>
-                      <div className="mt-4 flex items-center justify-between border-t border-blue-200/80 pt-3">
-                        <span className="text-xs font-medium text-blue-950/80">
+                      <div className="mt-4 flex items-center justify-between border-t border-blue-200/80 pt-3 dark:border-blue-500/25">
+                        <span className="text-xs font-medium text-blue-950/80 dark:text-blue-200/80">
                           Floor:{' '}
-                          <strong className="font-semibold text-slate-900">
+                          <strong className="font-semibold text-slate-900 dark:text-white">
                             {verifiedAccommodation.night_floor}
                           </strong>
                         </span>
-                        <span className="rounded-md bg-white px-2.5 py-1 font-mono text-sm font-bold text-[#2563EB] shadow-2xs tabular-nums">
+                        <span className="rounded-md bg-white px-2.5 py-1 font-mono text-sm font-bold text-[#2563EB] shadow-2xs tabular-nums dark:bg-slate-900 dark:text-blue-300">
                           {verifiedAccommodation.night_room}
                         </span>
                       </div>
@@ -680,23 +850,23 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                   </div>
 
                   {/* Campus Gate Directions + Volunteer Direct Call Card */}
-                  <div className="grid grid-cols-1 gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6 md:grid-cols-12 md:items-center">
+                  <div className="grid grid-cols-1 gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs transition-colors sm:p-6 md:grid-cols-12 md:items-center dark:border-slate-800 dark:bg-slate-900">
                     <div className="md:col-span-7">
-                      <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
-                        <span className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-teal-100 text-teal-700">
+                      <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+                        <span className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-teal-100 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300">
                           <Compass className="h-3.5 w-3.5" aria-hidden="true" />
                         </span>
                         <span>Walking Directions from Main Gate</span>
                       </div>
-                      <p className="mt-2 text-sm leading-relaxed text-slate-600">
+                      <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
                         {verifiedAccommodation.gate_direction}
                       </p>
                     </div>
 
-                    <div className="flex flex-col gap-3 border-t border-slate-200 pt-4 md:col-span-5 md:border-l md:border-t-0 md:pl-5 md:pt-0">
+                    <div className="flex flex-col gap-3 border-t border-slate-200 pt-4 md:col-span-5 md:border-l md:border-t-0 md:pl-5 md:pt-0 dark:border-slate-800">
                       <div>
-                        <p className="text-xs text-slate-500">Your Hall Volunteer</p>
-                        <p className="text-sm font-bold text-slate-900">
+                        <p className="text-xs text-slate-500 dark:text-slate-400">Your Hall Volunteer</p>
+                        <p className="text-sm font-bold text-slate-900 dark:text-white">
                           {verifiedAccommodation.volunteer_name}
                         </p>
                       </div>
@@ -714,13 +884,13 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                   </div>
                 </div>
               ) : (
-                <div className="rounded-2xl border border-amber-300 bg-amber-50 p-5 sm:p-6">
+                <div className="rounded-2xl border border-amber-300 bg-amber-50 p-5 sm:p-6 dark:border-amber-500/30 dark:bg-amber-950/35">
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div>
-                      <h3 className="font-display text-sm font-bold text-amber-950">
+                      <h3 className="font-display text-sm font-bold text-amber-950 dark:text-amber-200">
                         No Accommodation Assigned
                       </h3>
-                      <p className="mt-1 text-xs text-amber-900">
+                      <p className="mt-1 text-xs text-amber-900 dark:text-amber-200/90">
                         No accommodation assigned for your selected role and gender. Please check
                         with the Guest Desk at the Main Gate.
                       </p>
@@ -730,7 +900,7 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                       <div
                         role="group"
                         aria-label="Switch Role"
-                        className="flex items-center gap-1 rounded-lg bg-amber-100 p-1"
+                        className="flex items-center gap-1 rounded-lg bg-amber-100 p-1 dark:bg-amber-900/40"
                       >
                         {(['Student', 'Teacher'] as GuestRole[]).map((r) => (
                           <button
@@ -739,37 +909,14 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                             onClick={() => handleSwitchRole(r)}
                             className={`min-h-[34px] rounded-md px-3 py-1 text-xs font-semibold ${
                               activeResult.selectedRole === r
-                                ? 'bg-amber-900 text-white'
-                                : 'text-amber-900 hover:bg-amber-200/70'
+                                ? 'bg-amber-900 text-white dark:bg-amber-500 dark:text-slate-950'
+                                : 'text-amber-900 hover:bg-amber-200/70 dark:text-amber-200 dark:hover:bg-amber-900/60'
                             }`}
                           >
                             {r}
                           </button>
                         ))}
                       </div>
-
-                      {isAutoLoginSession && (
-                        <div
-                          role="group"
-                          aria-label="Switch Gender Room"
-                          className="flex items-center gap-1 rounded-lg bg-amber-100 p-1"
-                        >
-                          {(['Male', 'Female'] as AccommodationGender[]).map((g) => (
-                            <button
-                              key={g}
-                              type="button"
-                              onClick={() => handleSwitchGender(g)}
-                              className={`min-h-[34px] rounded-md px-3 py-1 text-xs font-semibold ${
-                                activeResult.selectedGender === g
-                                  ? 'bg-amber-900 text-white'
-                                  : 'text-amber-900 hover:bg-amber-200/70'
-                              }`}
-                            >
-                              {g} Room
-                            </button>
-                          ))}
-                        </div>
-                      )}
                     </div>
                   </div>
                 </div>
@@ -778,36 +925,36 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
               {/* Meal Schedule (Amber/Orange Accents) + Event Timeline (Emerald/Teal Accents) */}
               <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
                 {/* Meals Card */}
-                <div className="overflow-hidden rounded-2xl border border-amber-200 bg-white shadow-xs">
-                  <div className="flex items-center justify-between border-b border-amber-200/80 bg-amber-50/70 px-5 py-4">
+                <div className="overflow-hidden rounded-2xl border border-amber-200 bg-white shadow-xs transition-colors dark:border-amber-500/30 dark:bg-slate-900">
+                  <div className="flex items-center justify-between border-b border-amber-200/80 bg-amber-50/70 px-5 py-4 dark:border-amber-500/20 dark:bg-amber-950/35">
                     <div className="flex items-center gap-2.5">
                       <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[#D97706] text-white">
                         <Utensils className="h-3.5 w-3.5" aria-hidden="true" />
                       </span>
-                      <h3 className="font-display text-sm font-bold text-slate-900">
+                      <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
                         Meal Schedule
                       </h3>
                     </div>
-                    <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
+                    <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900 dark:bg-amber-500/20 dark:text-amber-200">
                       Shared Dining
                     </span>
                   </div>
-                  <div className="divide-y divide-slate-100">
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800">
                     {activeResult.meals.map((meal) => (
                       <div
                         key={meal.meal_id}
                         className="flex flex-col gap-1 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between"
                       >
                         <div>
-                          <p className="text-sm font-bold text-slate-900">{meal.meal_type}</p>
-                          <p className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-600">
-                            <MapPin className="h-3 w-3 shrink-0 text-[#D97706]" aria-hidden="true" />
+                          <p className="text-sm font-bold text-slate-900 dark:text-white">{meal.meal_type}</p>
+                          <p className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+                            <MapPin className="h-3 w-3 shrink-0 text-[#D97706] dark:text-amber-400" aria-hidden="true" />
                             <span>
                               {meal.building_name} · {meal.room_or_venue}
                             </span>
                           </p>
                         </div>
-                        <span className="rounded-md bg-amber-50 px-2 py-1 font-mono text-xs font-semibold text-[#D97706] tabular-nums whitespace-nowrap self-start sm:self-auto">
+                        <span className="rounded-md bg-amber-50 px-2 py-1 font-mono text-xs font-semibold text-[#D97706] tabular-nums whitespace-nowrap self-start sm:self-auto dark:bg-amber-950/60 dark:text-amber-300">
                           {meal.meal_time}
                         </span>
                       </div>
@@ -816,36 +963,36 @@ export const GuestLookupView: React.FC<GuestLookupViewProps> = ({
                 </div>
 
                 {/* Events & Ceremony Card */}
-                <div className="overflow-hidden rounded-2xl border border-emerald-200 bg-white shadow-xs">
-                  <div className="flex items-center justify-between border-b border-emerald-200/80 bg-emerald-50/70 px-5 py-4">
+                <div className="overflow-hidden rounded-2xl border border-emerald-200 bg-white shadow-xs transition-colors dark:border-emerald-500/30 dark:bg-slate-900">
+                  <div className="flex items-center justify-between border-b border-emerald-200/80 bg-emerald-50/70 px-5 py-4 dark:border-emerald-500/20 dark:bg-emerald-950/35">
                     <div className="flex items-center gap-2.5">
                       <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[#059669] text-white">
                         <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />
                       </span>
-                      <h3 className="font-display text-sm font-bold text-slate-900">
+                      <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
                         Event &amp; Ceremony Timeline
                       </h3>
                     </div>
-                    <span className="rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-900">
+                    <span className="rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-900 dark:bg-emerald-500/20 dark:text-emerald-200">
                       All Guests
                     </span>
                   </div>
-                  <div className="divide-y divide-slate-100">
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800">
                     {activeResult.events.map((ev) => (
                       <div key={ev.event_id} className="px-5 py-3.5">
                         <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
-                          <span className="inline-block w-fit rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-[#059669]">
+                          <span className="inline-block w-fit rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-[#059669] dark:bg-emerald-950/60 dark:text-emerald-300">
                             {ev.event_type}
                           </span>
-                          <span className="font-mono text-xs font-semibold text-emerald-800 tabular-nums whitespace-nowrap">
+                          <span className="font-mono text-xs font-semibold text-emerald-800 tabular-nums whitespace-nowrap dark:text-emerald-300">
                             {ev.start_time}
                           </span>
                         </div>
-                        <p className="mt-1.5 text-sm font-bold text-slate-900">
+                        <p className="mt-1.5 text-sm font-bold text-slate-900 dark:text-white">
                           {ev.event_title}
                         </p>
-                        <p className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-600">
-                          <Building2 className="h-3 w-3 shrink-0 text-[#059669]" aria-hidden="true" />
+                        <p className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+                          <Building2 className="h-3 w-3 shrink-0 text-[#059669] dark:text-emerald-400" aria-hidden="true" />
                           <span>
                             {ev.building_name} · {ev.room_no}
                           </span>
