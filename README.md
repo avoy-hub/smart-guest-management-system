@@ -1,4 +1,4 @@
- CampusGuest — University Guest Management System
+CampusGuest — University Guest Management System
 CampusGuest is a web-based event and hospitality management system built to organize visiting university teams, coaches, and guests during inter-university events and programming contests. It provides a smooth, mobile-friendly portal for guests to check their room allocations, meal schedules, and event timelines while giving organizers a secure, real-time Admin Database Manager.
 
 🔗 Live Demo: https://campus-guest-system.web.app
